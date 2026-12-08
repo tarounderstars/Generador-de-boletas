@@ -1,0 +1,21 @@
+# datos personales de cada usuario (contraseña cifrada, preferencias, estilos)
+ajustes.json
+generador/estilos/
+
+# generaciones y salidas
+*.gnb
+sobrantes.txt
+generador/boletines/
+generador/salida/
+
+# imágenes de boleta: cada quien pone las suyas
+generador/fondos/
+
+# notas internas y programa armado (el zip va en Releases)
+ESPEC_GENERADOR_BOLETAS.md
+publicar/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
