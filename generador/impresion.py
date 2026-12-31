@@ -1,15 +1,11 @@
-"""Genera el documento de impresión (HTML tamaño carta) con las boletas sobre la imagen de fondo.
-Abrirlo en el navegador e imprimir / "Guardar como PDF" (márgenes: ninguno, gráficos de fondo: sí)."""
+"""El acomodo de la plantilla (dónde va cada cosa), las medidas de la hoja y el archivo para la página web.
+El dibujo de las boletas y el PDF están en dibujo.py."""
 import copy
-import html
 import json
 import math
-import os
-import subprocess
-import tempfile
 from pathlib import Path
 
-from imagen import a_png, data_uri, qr_svg_uri
+from imagen import abrir, data_uri, qr_svg_uri
 
 CAMPOS = ["codigo", "fecha", "telefono", "rifa", "caducidad"]
 
@@ -21,19 +17,11 @@ LAYOUT_DEFAULT = {
     "textos": {"fuente": "Arial", "tamano": 2.6, "color": "#000000", "negrita": True},
     "hoja": {"margen": 0.15, "separacion": 0.08, "ancho": 0.0, "alto": 0.0,  # pulgadas; 0 = automático
              "papel": "Carta", "orientacion": "Horizontal"},
-    "qr": {"link": "", "x": 82, "y": 4, "tamano": 14},  # x, y: esquina en %; tamano: lado en % del ancho
+    "qr": {"link": "", "x": 82, "y": 4, "tamano": 14, "color": "#000000"},  # x, y: esquina en %; tamano: lado en % del ancho
+    "estilos": {},  # letra propia de cada texto (codigo, telefono...); lo que falte se toma de "textos"
+    "libres": [],   # textos escritos a mano: {"texto", "x", "y", "fuente", "tamano", "color", "negrita"}
 }
 PAPELES = {"Carta": (8.5, 11), "Oficio": (8.5, 13), "Legal": (8.5, 14), "A4": (8.27, 11.69)}  # pulgadas
-NAVEGADORES = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-               r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-               r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-               r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]
-
-
-def proporcion(fondo) -> float:
-    """ancho / alto de la imagen de fondo (se lee del encabezado del PNG)."""
-    cab = a_png(fondo).read_bytes()[16:24]
-    return int.from_bytes(cab[:4], "big") / int.from_bytes(cab[4:], "big")
 
 
 def medida_boleta(h, columnas, filas, prop):
@@ -65,6 +53,13 @@ def completar(guardado) -> dict:
     return lay
 
 
+def con_cuadros(lay, n):
+    """El acomodo con un cuadro por grupo: quita los que sobran y agrega los que faltan."""
+    base = LAYOUT_DEFAULT["cajas"]
+    nuevos = [list(base[k]) if k < len(base) else [10, 30, 28, 80] for k in range(len(lay["cajas"]), n)]
+    return {**lay, "cajas": lay["cajas"][:n] + nuevos}
+
+
 def cargar_layout(fondo) -> dict:
     """Lee <fondo>.json junto a la imagen si existe; si no, usa el layout por defecto."""
     ruta = ruta_layout(fondo)
@@ -75,70 +70,50 @@ def guardar_layout(fondo, lay):
     ruta_layout(fondo).write_text(json.dumps(lay, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def _estilo(e):
-    return (f"font-family:'{e['fuente']}',Arial,sans-serif;font-size:{e['tamano']}cqw;color:{e['color']};"
-            f"font-weight:{'bold' if e['negrita'] else 'normal'}")
+def estilo_de(lay, campo):
+    """Letra de un texto impreso: la suya si la tiene, si no la general de los textos."""
+    return {**lay["textos"], **(lay.get("estilos") or {}).get(campo, {})}
 
 
-def _boleta(b, lay):
-    partes = []
-    for (x0, y0, x1, y1), nums in zip(lay["cajas"], b["grupos"]):
-        filas = "".join(f"<div>{n}</div>" for n in nums)
-        partes.append(f'<div class="caja" style="left:{x0}%;top:{y0}%;width:{x1 - x0}%;height:{y1 - y0}%">{filas}</div>')
-    for campo in CAMPOS:
-        pos = lay["campos"].get(campo)
-        if b.get(campo) and pos:
-            partes.append(f'<div class="txt" style="left:{pos[0]}%;top:{pos[1]}%">{html.escape(b[campo])}</div>')
-    q = lay.get("qr") or {}
-    if q.get("link"):
-        partes.append(f'<div class="qr" style="left:{q["x"]}%;top:{q["y"]}%;width:{q["tamano"]}%"></div>')
-    return '<div class="boleta">' + "".join(partes) + "</div>"
+def plan_hoja(lay, fondo, por_hoja):
+    """Cómo queda la hoja, en pulgadas: papel (ancho, alto), tamaño de cada boleta y la esquina de cada una.
+    Las columnas se eligen solas: el acomodo que deja las boletas más grandes."""
+    h, im = lay["hoja"], abrir(fondo)
+    prop, sep, borde = im.width / im.height, h["separacion"], 2 * h["margen"]
+
+    def con(c):
+        filas = math.ceil(por_hoja / c)
+        w, al, pw, ph = medida_boleta(h, c, filas, prop)
+        sale = max(0, c * w + (c - 1) * sep + borde - pw) + max(0, filas * al + (filas - 1) * sep + borde - ph)
+        return -round(sale, 2), w, c, filas, al, pw, ph  # con medidas a mano puede no caber: se busca lo que menos se salga
+
+    sale, w, columnas, filas, al, pw, ph = max((con(c) for c in range(1, por_hoja + 1)), key=lambda r: r[:2])
+    x0 = (pw - columnas * w - (columnas - 1) * sep) / 2
+    y0 = (ph - filas * al - (filas - 1) * sep) / 2 if h.get("centrar") else h["margen"]
+    return {"papel": (pw, ph), "ancho": w, "alto": al, "columnas": columnas, "filas": filas, "cabe": not sale,
+            "lugares": [(x0 + (i % columnas) * (w + sep), y0 + (i // columnas) * (al + sep)) for i in range(por_hoja)]}
 
 
-def generar_html(boletas, fondo, ruta_salida, columnas=2, boletas_por_hoja=4, layout=None):
+def fecha_archivo(boletas):
+    """La fecha impresa en las boletas como dd-mm-aaaa, para nombrar carpetas y archivos."""
+    from datetime import date
+    f = boletas[0].get("fecha", "") if boletas else ""
+    return f.replace("/", "-") or f"{date.today():%d-%m-%Y}"
+
+
+def guardar_web(boletas, fondo, carpeta, config, layout=None, base=None):
+    """Carpeta "<base> WEB" (base: el título y la fecha, o solo la fecha de la boleta) con un solo archivo para la página: las boletas y la plantilla
+    (imagen de fondo + acomodo), para que en línea se vean igual que impresas."""
+    from motor import ENCABEZADO
     lay = completar(layout) if layout else cargar_layout(fondo)
-    grupos = max((len(b["grupos"]) for b in boletas), default=0)
-    if len(lay["cajas"]) < grupos:
-        raise ValueError(f"La plantilla tiene {len(lay['cajas'])} cuadros y cada boleta tiene {grupos} grupos. "
-                         "Agregue cuadros en el Editor de Plantilla.")
-    h = lay["hoja"]
-    # Las columnas se eligen solas: el acomodo que deja las boletas más grandes (el parámetro columnas se ignora).
-    prop = proporcion(fondo)
-    columnas = max(range(1, boletas_por_hoja + 1),
-                   key=lambda c: medida_boleta(h, c, math.ceil(boletas_por_hoja / c), prop)[0])
-    filas = math.ceil(boletas_por_hoja / columnas)
-    w, al, pw, ph = medida_boleta(h, columnas, filas, prop)
-    css = f"""
-@page {{ size: {pw}in {ph}in; margin: 0 }}
-body {{ margin: 0 }}
-.hoja {{ width: {pw}in; height: {ph}in; display: grid; grid-template-columns: repeat({columnas}, {w}in);
-  grid-template-rows: repeat({filas}, {al}in); gap: {h['separacion']}in; padding: {h['margen']}in;
-  justify-content: center; align-content: start; box-sizing: border-box; break-after: page; overflow: hidden }}
-.hoja:last-child {{ break-after: auto }}
-.boleta {{ position: relative; container-type: size; background: url('{data_uri(fondo)}') center/100% 100% no-repeat;
-  -webkit-print-color-adjust: exact; print-color-adjust: exact; overflow: hidden }}
-.caja {{ position: absolute; display: flex; flex-direction: column; justify-content: space-evenly; align-items: center;
-  letter-spacing: .05em; line-height: 1; {_estilo(lay['numeros'])} }}
-.qr {{ position: absolute; aspect-ratio: 1; background: url("{qr_svg_uri(lay['qr']['link']) if lay['qr']['link'] else ''}") center/contain no-repeat;
-  -webkit-print-color-adjust: exact; print-color-adjust: exact }}
-.txt {{ position: absolute; transform: translate(-50%, -100%); white-space: nowrap; {_estilo(lay['textos'])} }}
-"""
-    hojas = []
-    for i in range(0, len(boletas), boletas_por_hoja):
-        hojas.append('<div class="hoja">' + "".join(_boleta(b, lay) for b in boletas[i:i + boletas_por_hoja]) + "</div>")
-    Path(ruta_salida).write_text(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Boletas</title><style>{css}</style>"
-                                 f"</head><body>{''.join(hojas)}</body></html>", encoding="utf-8")
-    return len(hojas)
-
-
-def exportar_pdf(ruta_html, ruta_pdf):
-    """Convierte el HTML en PDF exacto con Edge/Chrome (sin márgenes ni encabezados del navegador).
-    Devuelve True si se pudo; si no hay navegador, False y queda solo el HTML."""
-    exe = next((n for n in NAVEGADORES if os.path.exists(n)), None)
-    if not exe:
-        return False
-    perfil = Path(tempfile.gettempdir()) / "generador_boletas" / "navegador"  # perfil aparte: no toca el del usuario
-    r = subprocess.run([exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={perfil}",
-                        f"--print-to-pdf={Path(ruta_pdf).resolve()}", Path(ruta_html).resolve().as_uri()],
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=1800, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return r.returncode == 0 and Path(ruta_pdf).exists()
+    b0 = boletas[0] if boletas else {}
+    valores = {c: b0.get(c, "") for c in CAMPOS if c != "codigo"}  # iguales en toda la generación
+    fecha = base or fecha_archivo(boletas)
+    dest = Path(carpeta) / f"{fecha} WEB"
+    dest.mkdir(exist_ok=True)
+    ruta = dest / f"boletas_web {fecha}.gnb"
+    with open(ruta, "w", encoding="utf-8") as fh:
+        json.dump({"marca": ENCABEZADO, "config": config, "boletas": boletas,
+                   "plantilla": {"fondo": data_uri(fondo), "layout": lay, "valores": valores,
+                                 "qr": qr_svg_uri(lay["qr"]["link"], lay["qr"].get("color")) if lay["qr"].get("link") else ""}}, fh, ensure_ascii=False)
+    return ruta

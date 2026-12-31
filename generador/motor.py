@@ -120,9 +120,9 @@ class Motor:
     def generar(self, fecha: date, telefono="", rifa="", caducidad="", progreso=None):
         boletas = []
         if self.secuencia and self.modo == "todos":
-            series = self._todos_secuenciales()
-            while series and len(boletas) < self.num_boletas:
-                grupos = [series.pop(0) for _ in range(self.grupos) if series]
+            series = [g for g in self._todos_secuenciales() if g[-1] < self.total]  # con pocas boletas la serie se pasa del último número
+            while len(series) >= self.grupos and len(boletas) < self.num_boletas:
+                grupos = [series.pop(0) for _ in range(self.grupos)]
                 for g in grupos:
                     for n in g:
                         self._quitar(n)
@@ -134,10 +134,16 @@ class Motor:
                 disp = self._disponibles()
                 if self.secuencia and not self.cabezas:
                     break
-                if not self.secuencia and len(disp) < self.por_grupo:
+                grupos = []
+                for _ in range(self.grupos):
+                    libres = disp if self.secuencia else self._disponibles()
+                    if not self.secuencia and len(libres) < self.por_grupo:
+                        break
+                    grupos.append(self._grupo(libres))
+                if len(grupos) < self.grupos:  # ya no alcanza para otra boleta completa: esos números quedan como sobrantes
+                    for n in (n for g in grupos for n in g):
+                        self.cubetas[n // (10 ** (self.d - 1))].append(n)
                     break
-                grupos = [self._grupo(disp if self.secuencia else self._disponibles())
-                          for _ in range(self.grupos)]
                 boletas.append(self._boleta(grupos, fecha, telefono, rifa, caducidad))
                 if progreso:
                     progreso(len(boletas), self.num_boletas)
@@ -190,3 +196,81 @@ def buscar_numero(boletas, numero, boletas_por_hoja):
             if numero in nums:
                 return i + 1, i // boletas_por_hoja + 1, g + 1
     return None
+
+
+def mezclar(previas, hoja_nueva, fecha: date, telefono="", rifa="", caducidad="", rng=None, avance=None):
+    """Boletera con los mismos números revueltos. previas: [(boletas, boletas por hoja), ...]: la original y las mezcladas
+    que ya se hicieron. Respecto a cada una, todo número cambia de boleta y de hoja y cada boleta nueva junta números
+    de boletas distintas. Mismas boletas, grupos y números por grupo que la primera. avance(hechas, total) va diciendo cuánto lleva."""
+    rng = rng or random.SystemRandom()
+    boletas, hoja_antes = previas[0]
+    forma = [len(g) for g in boletas[0]["grupos"]] if boletas else []
+    if not forma or any([len(g) for g in b["grupos"]] != forma for b in boletas):
+        raise ValueError("Las boletas del archivo no tienen todas la misma cantidad de números")
+    n, nb = len(boletas), sum(forma)
+    if any(len(b) != n for b, _ in previas):
+        raise ValueError("Las generaciones a comparar no tienen las mismas boletas")
+    hoja_max = max([hoja_nueva] + [h for _, h in previas])
+    if n < 2 * hoja_max or n - hoja_max < nb:
+        raise ValueError("Hay muy pocas boletas para mezclar: hacen falta más hojas")
+    origen, fuentes = {}, []
+    for i, b in enumerate(boletas):
+        nums = [x for g in b["grupos"] for x in g]
+        rng.shuffle(nums)
+        fuentes.append(nums)
+        origen.update((x, i) for x in nums)
+    orden = list(range(n))
+    rng.shuffle(orden)
+    paso = rng.randint(1, (n - 1) // max(1, nb - 1))  # el lugar s de la boleta j sale de la boleta orden[j + s*paso]
+    nuevas = [[fuentes[orden[(j + s * paso) % n]][s] for s in range(nb)] for j in range(n)]
+
+    origenes = [(origen, hoja_antes)] + [({x: i for i, b in enumerate(bs) for g in b["grupos"] for x in g}, h)
+                                         for bs, h in previas[1:]]
+
+    def cabe(j, s, x):  # x puede ir en la boleta j, lugar s, sin parecerse a ninguna de las previas
+        for org, h in origenes:
+            o = org[x]
+            if o == j or o // h == j // hoja_nueva or any(org[y] == o for t, y in enumerate(nuevas[j]) if t != s):
+                return False
+        return True
+
+    choques = []
+    for j in range(n):
+        choques += [(j, s) for s in range(nb) if not cabe(j, s, nuevas[j][s])]
+        if avance and j % 100 == 0:
+            avance(j, n)
+    for j, s in choques:
+        if cabe(j, s, nuevas[j][s]):
+            continue  # ya quedó bien con otro cambio
+        for _ in range(5000):  # se cambia con el mismo lugar de otra boleta al azar
+            k = rng.randrange(n)
+            a, b = nuevas[j][s], nuevas[k][s]
+            if k != j and cabe(j, s, b) and cabe(k, s, a):
+                nuevas[j][s], nuevas[k][s] = b, a
+                break
+        else:
+            raise ValueError("No se pudo mezclar con estas reglas. Intente otra vez")
+    res = []
+    for nums in nuevas:
+        grupos, i = [], 0
+        for k in forma:
+            grupos.append(nums[i:i + k])
+            i += k
+        res.append({"grupos": grupos, "codigo": generar_codigo(fecha, rng), "fecha": fecha.strftime("%d/%m/%Y"),
+                    "telefono": telefono, "rifa": rifa, "caducidad": caducidad})
+    return res
+
+
+def revisar_mezcla(originales, nuevas, hoja_antes, hoja_nueva):
+    """Compara la mezcla con la original. Queda bien ("ok") si no falta, sobra ni se repite nada y todo cambió de lugar."""
+    donde = {x: i for i, b in enumerate(originales) for g in b["grupos"] for x in g}
+    lugares = [(j, x) for j, b in enumerate(nuevas) for g in b["grupos"] for x in g]
+    nums = {x for _, x in lugares}
+    r = {"boletas": len(nuevas), "numeros": len(lugares), "repetidos": len(lugares) - len(nums),
+         "faltan": len(set(donde) - nums), "sobran": len(nums - set(donde)),
+         "misma_boleta": sum(donde.get(x) == j for j, x in lugares),
+         "misma_hoja": sum(donde.get(x, -1) // hoja_antes == j // hoja_nueva for j, x in lugares),
+         "revueltas": sum(len({donde.get(x) for g in b["grupos"] for x in g}) == sum(map(len, b["grupos"])) for b in nuevas)}
+    r["ok"] = (r["boletas"] == len(originales) == r["revueltas"] and r["numeros"] == len(donde)
+               and not (r["repetidos"] or r["faltan"] or r["sobran"] or r["misma_boleta"] or r["misma_hoja"]))
+    return r

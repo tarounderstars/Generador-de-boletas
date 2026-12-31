@@ -1,702 +1,461 @@
 """Generador de Boletas: ventana principal. Ejecutar: python app.py"""
 import copy
+import ctypes
 import os
-import random
 import subprocess
 import sys
-import time
-import zipfile
 import tkinter as tk
+from collections import deque
 from datetime import date, datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from PIL import Image, ImageTk
 
 import estilo as e
-from editor import Editor
-from estilo import Boton, Desplazable, Estado, aplicar_tema, campo, encabezado, pasos, tarjeta
-from imagen import TIPOS
-from impresion import exportar_pdf, generar_html
+import fechas
+import paginas
 import perfiles
-from perfiles import cargar_ajustes, guardar_ajustes
-from imagen import qr_png_b64
-from motor import (Motor, buscar_numero, cargar_generacion, guardar_generacion, guardar_sobrantes,
-                   repetidos, validar_codigo)
+import trabajos
+from editor import Editor
+from estilo import Boton, Campo, I, bloque, etiqueta, px
+from imagen import limpiar_cache
+from pagina import VACIO, PaginaBoletas
+from presentacion import Presentacion
 
-# junto al .exe cuando está empaquetado (ahí viven fondos/ y los acomodos guardados), si no junto a este archivo
-AQUI = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 RECURSOS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "recursos"  # logo: va dentro del exe
-INTRO_SEG = 2.5
-VERSION = "1.0.0"
-
-
-def carpeta_del_dia(base):
-    """Crea dentro de base una carpeta con la fecha de hoy (06-12-2026, 06-12-2026 (2), ...)."""
-    nombre = date.today().strftime("%d-%m-%Y")
-    ruta, i = Path(base) / nombre, 2
-    while ruta.exists():
-        ruta, i = Path(base) / f"{nombre} ({i})", i + 1
-    ruta.mkdir()
-    return str(ruta)
-
-
-def ajustar_a_pantalla(win, ancho, alto):
-    """Tamaño deseado, pero nunca más grande que la pantalla (deja lugar para la barra de tareas)."""
-    sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-    w, h = min(ancho, sw - 40), min(alto, sh - 100)
-    win.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 30)}")
-
-
-def leer_fecha(texto):
-    return datetime.strptime(texto.strip(), "%d/%m/%Y").date()
-
-
-SIN_ESTILO = "Sin estilo"
-NAV = [("generar", "Generar boletas", "_pag_generar"), ("cargar", "Volver a imprimir", "_pag_cargar"),
-       ("buscar", "Buscar número", "_pag_buscar"), ("verificar", "Verificar código", "_pag_verificar"),
-       ("repetidos", "Revisar repetidos", "_pag_repetidos"), ("qr", "Código QR", "_pag_qr"),
-       ("personalizar", "Personalizar", "_pag_personalizar")]
+MENU = [("generar", "Generar boletas"), ("cargar", "Volver a imprimir"), ("mezclar", "Mezclar números"), ("generaciones", "Generaciones"), None,
+        ("buscar", "Buscar número"), ("verificar", "Verificar código"), ("repetidos", "Revisar repetidos"), ("qr", "Código QR"), None,
+        ("personalizar", "Personalizar")]
 
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__()
-        self.ajustes = cargar_ajustes()
-        # pantallas bajas (laptop): arranca un poco más chico si el usuario no ha elegido tamaño
-        zoom = self.ajustes.get("zoom") or (90 if self.winfo_screenheight() < 800 else 100)
-        aplicar_tema(self, zoom)
-        self.title(f"Generador de boletas {VERSION}")
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # nítido en laptops con la pantalla al 125 o 150 %
+        except OSError:
+            pass
+        super().__init__(className="GeneradorBoletas")
         self.withdraw()
-        self.iconphoto(True, tk.PhotoImage(master=self, file=str(RECURSOS / "logo_220.png")))
-        intro, inicio = self._intro(), time.monotonic()
-        ajustar_a_pantalla(self, 1120, 860)
-        self.minsize(720, 480)
-        self.boletas, self.config_gen = [], {}
-
-        lateral = tk.Frame(self, bg=e.LATERAL, width=248)
-        lateral.pack(side="left", fill="y")
-        lateral.pack_propagate(False)
-        marca = tk.Frame(lateral, bg=e.LATERAL)
-        marca.pack(fill="x", padx=20, pady=(24, 20))
-        self._logo_chico = tk.PhotoImage(master=self, file=str(RECURSOS / "logo_40.png"))
-        tk.Label(marca, image=self._logo_chico, bg=e.LATERAL).pack(side="left", padx=(0, 10))
-        textos = tk.Frame(marca, bg=e.LATERAL)
-        textos.pack(side="left")
-        tk.Label(textos, text="Generador de boletas", font=e.F["seccion"], fg=e.TEXTO, bg=e.LATERAL).pack(anchor="w")
-        tk.Label(textos, text="koy · rifas y sorteos", font=e.F["chico"], fg=e.TEXTO_3, bg=e.LATERAL).pack(anchor="w")
-
-        contenido = tk.Frame(self, bg=e.FONDO)
-        contenido.pack(side="left", fill="both", expand=True)
-        contenido.rowconfigure(0, weight=1)
-        contenido.columnconfigure(0, weight=1)
-        self.paginas, self.nav = {}, {}
-        for clave, texto, crear in NAV:
-            marco = Desplazable(contenido, 600)  # cada página se desplaza si no cabe en la pantalla
-            marco.grid(row=0, column=0, sticky="nsew")
-            pag = tk.Frame(marco.interior, bg=e.FONDO)
-            pag.pack(fill="both", expand=True, padx=32, pady=28)
-            getattr(self, crear)(pag)
-            self.paginas[clave] = marco
-            self.nav[clave] = self._item_nav(lateral, clave, texto)
-        self._aplicar_perfil()
-        self.ir("generar")
-        while time.monotonic() - inicio < INTRO_SEG:  # la intro se queda lo suficiente para leerla
+        self.ajustes = perfiles.cargar_ajustes()
+        self._primera_vez()
+        self.formas, self.cola, self.abierta, self.editor, self.paginas, self.actual = {}, trabajos.Cola(), {}, None, {}, "generar"
+        self._luego, self._listos, self._chico = deque(), [], None
+        self.after(4000, limpiar_cache)
+        self._tema()
+        self.title("Generador de boletas")
+        self.iconbitmap(default=str(RECURSOS / "icono.ico"))
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
+        self.bind("<Control-Return>", lambda ev: self._principal())
+        self.report_callback_exception = self._falla
+        self.intro, self._normal, self._grande = None, None, False
+        self.bind("<Configure>", self._cambio_tamano)
+        self._tamano()
+        if self.ajustes.get("clave"):
+            self._candado()
+        else:
+            self._construir()
+        if self.ajustes.get("presentacion", True):
+            self.intro = Presentacion(self, RECURSOS / "logo.png", self._empezar)
+        self.update_idletasks()
+        self._mostrar(self.ajustes.get("ventana", {}).get("completa", self.winfo_screenheight() < 900))
+        if self.intro:
             self.update()
-            time.sleep(0.02)
-        intro.destroy()
-        self.ok = self._pedir_clave()
-        if self.ok:
-            self.deiconify()
+            self.intro.arrancar()
 
-    def _intro(self):
-        """Pantalla de carga: logo, nombre y frase mientras se arma la ventana."""
-        w = tk.Toplevel(self, bg=e.SUPERFICIE, highlightthickness=1, highlightbackground=e.BORDE)
-        w.overrideredirect(True)
-        ancho, alto = 520, 470
-        w.geometry(f"{ancho}x{alto}+{(w.winfo_screenwidth() - ancho) // 2}+{(w.winfo_screenheight() - alto) // 2}")
-        self._logo_intro = tk.PhotoImage(master=self, file=str(RECURSOS / "logo_220.png"))
-        tk.Label(w, image=self._logo_intro, bg=e.SUPERFICIE).pack(pady=(40, 20))
-        tk.Label(w, text="koy - software de libertad", font=e.F["titulo"], fg=e.TEXTO, bg=e.SUPERFICIE).pack()
-        tk.Label(w, text="El software debería ser para todos, no solo para quienes pueden pagarlo",
-                 font=e.F["chico"], fg=e.TEXTO_3, bg=e.SUPERFICIE, wraplength=420, justify="center").pack(pady=(8, 0))
-        tk.Label(w, text=f"versión {VERSION}", font=e.F["chico"], fg=e.TEXTO_3, bg=e.SUPERFICIE).pack(side="bottom", pady=(0, 16))
-        barra = ttk.Progressbar(w, mode="indeterminate", length=160)
-        barra.pack(side="bottom", pady=(0, 10))
-        barra.start(12)
-        w.update()
-        return w
+    def _mostrar(self, completa):
+        self.state("zoomed") if completa else self.deiconify()
 
-    def _pedir_clave(self):
-        """Si el usuario puso contraseña, la pide antes de mostrar el programa. False si cancela."""
-        guardada = self.ajustes.get("clave")
-        if not guardada:
-            return True
-        aviso = "Escriba la contraseña:"
-        while True:
-            clave = simpledialog.askstring("Generador de boletas", aviso, show="*", parent=self)
-            if clave is None:
-                self.destroy()
-                return False
-            if perfiles.clave_correcta(clave, guardada):
-                return True
-            aviso = "Contraseña incorrecta. Intente otra vez:"
+    def _empezar(self):
+        """Se picó Comenzar."""
+        self.intro = None
+        campo = getattr(self, "_campo_clave", None)
+        (campo.ent if campo and campo.winfo_exists() else self).focus_set()
 
-    # --- navegación ---------------------------------------------------------------------------
-    def _item_nav(self, lateral, clave, texto):
-        fila = tk.Frame(lateral, bg=e.LATERAL, cursor="hand2")
-        fila.pack(fill="x", padx=8, pady=2)
-        barra = tk.Frame(fila, bg=e.LATERAL, width=3)
-        barra.pack(side="left", fill="y", pady=8)
-        ico = tk.Label(fila, text=e.I[clave], font=e.F["icono"], fg=e.TEXTO_2, bg=e.LATERAL, width=2)
-        ico.pack(side="left", padx=(10, 6), pady=7)
-        lbl = tk.Label(fila, text=texto, font=e.F["texto"], fg=e.TEXTO, bg=e.LATERAL, anchor="w")
-        lbl.pack(side="left", fill="x")
-        partes = (fila, barra, ico, lbl)
-        for w in partes:
-            w.bind("<Button-1>", lambda ev: self.ir(clave))
-            w.bind("<Enter>", lambda ev: self._pintar_nav(clave, hover=True))
-            w.bind("<Leave>", lambda ev: self._pintar_nav(clave))
-        return partes
+    # --- arranque ---------------------------------------------------------------------------------
+    def _primera_vez(self):
+        """Al venir de una versión anterior, arranca ya con lo que se ha usado: carpetas y teléfonos."""
+        a = self.ajustes
+        for k in ("recientes", "carpetas"):
+            a.setdefault(k, {})
+        gens = [g for g in a.get("generaciones", []) if g.get("tipo") == "Generación"]
+        donde = list(dict.fromkeys(str(Path(g["carpeta"]).parent) for g in gens if Path(g["carpeta"]).parent.is_dir()))
+        a["recientes"].setdefault("guardar", donde[:8])
+        if donde:
+            a["carpetas"].setdefault("guardar", donde[0])
+        if "telefono" not in a["recientes"]:
+            datos = [(perfiles.cargar(n) or {"generar": {}})["generar"] for n in perfiles.listar()]
+            for k in trabajos.DATOS:
+                a["recientes"][k] = list(dict.fromkeys(d[k] for d in datos if d.get(k)))[:12]
+        if a.get("qr_link"):
+            a["recientes"].setdefault("enlace", [a["qr_link"]])
 
-    def _pintar_nav(self, clave, hover=False):
-        fila, barra, ico, lbl = self.nav[clave]
-        activo = clave == self.actual
-        bg = e.SUPERFICIE if activo else (e.HOVER if hover else e.LATERAL)
-        for w in (fila, ico, lbl):
-            w.configure(bg=bg)
-        barra.configure(bg=e.ACENTO if activo else bg)
-        ico.configure(fg=e.ACENTO if activo else e.TEXTO_2)
-        lbl.configure(font=e.F["semi"] if activo else e.F["texto"])
+    def _tema(self):
+        a = self.ajustes
+        e.aplicar_tema(self, a.get("tema", "Claro"), a.get("acento", "Azul"), self._zoom())
+
+    def _pantalla(self):
+        """La parte útil de la pantalla donde se dejó la ventana."""
+        v = self.ajustes.get("ventana", {})
+        return e.zona(v.get("x", 0) + 40, v.get("y", 0) + 20)
+
+    def _zoom(self):
+        """El tamaño elegido o, si no se ha elegido, el que mejor queda en esta pantalla. Nunca uno con el que la ventana no
+        quepa: al viajar, los ajustes pueden venir de una pantalla más grande."""
+        x0, y0, x1, y1 = self._pantalla()
+        cabe = min((x1 - x0) / 920, (y1 - y0) / 600) * 9600 / self.winfo_fpixels("1i")
+        return max(60, min(self.ajustes.get("zoom") or (100 if cabe >= 118 else 90), cabe))
+
+    def _minimo(self):
+        """Lo más chica que puede ser la ventana. Siempre deja acomodarla a media pantalla."""
+        x0, y0, x1, y1 = self._pantalla()
+        self.minsize(min(px(900), (x1 - x0) // 2 - 16), px(560))
+
+    def _tamano(self):
+        """La ventana queda como se dejó la última vez (chica, grande o a media pantalla), si esa pantalla sigue conectada."""
+        self._minimo()
+        v = self.ajustes.get("ventana", {})
+        x0, y0, x1, y1 = self._pantalla()
+        w, h = min(v.get("w", px(1320)), x1 - x0), min(v.get("h", px(860)), y1 - y0 - 40)
+        x, y = v.get("x", x0 + (x1 - x0 - w) // 2), v.get("y", y0 + max(0, (y1 - y0 - h) // 2 - 20))
+        x, y = max(x0, min(x, x1 - w)), max(y0, min(y, y1 - h))
+        if {"x", "y", "w", "h"} <= set(v) and x0 - 12 <= v["x"] and y0 - 2 <= v["y"] and v["x"] + v["w"] <= x1 + 12 and v["y"] + v["h"] <= y1:
+            x, y, w, h = (v[k] for k in "xywh")  # cabe tal cual; a media pantalla Windows la saca unos puntos de la orilla
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _logo_de(self, n, fijo=False):
+        """El logo sin fondo, de n pixeles por lado (fijo: sin seguir el tamaño de la interfaz)."""
+        n = n if fijo else px(n)
+        with Image.open(RECURSOS / "logo.png") as im:
+            return ImageTk.PhotoImage(im.convert("RGBa").resize((n, n), Image.LANCZOS).convert("RGBA"), master=self)
+
+    def _candado(self):
+        """Pide la contraseña antes de armar la ventana."""
+        self._logo_candado = self._logo_de(200)
+        c = bloque(self)
+        c.place(relx=.5, rely=.45, anchor="center")
+        etiqueta(c, image=self._logo_candado).pack(pady=(0, px(16)))
+        etiqueta(c, "Generador de boletas", "titulo").pack(pady=(0, px(14)))
+        campo = self._campo_clave = Campo(c, "", "Contraseña", secreto=True, ancho=24, icono="candado")
+        campo.pack(fill="x")
+        malo = etiqueta(c, "", "chico", e.ERROR)
+        malo.pack(pady=(px(6), px(6)))
+
+        def entrar(ev=None):
+            if perfiles.clave_correcta(campo.valor, self.ajustes["clave"]):
+                c.destroy()
+                self._construir()
+            else:
+                malo.configure(text="Esa no es. Intente otra vez")
+                campo.marcar(True)
+                campo.ent.select_range(0, "end")
+        campo.ent.bind("<Return>", entrar)
+        Boton(c, "Entrar", None, entrar, "primario", alto=40).pack(fill="x")
+        campo.ent.focus_set()
+
+    def _construir(self):
+        """Arma toda la ventana con los colores y el tamaño elegidos. Lo que se estaba llenando está en self.formas."""
+        for w in self.winfo_children():
+            w.destroy()
+        e.Dialogo.abiertos.clear()
+        e.Flotante.abierta = None
+        self.paginas, self._chico = {}, None
+        self.lateral = tk.Frame(self, bg=e.LATERAL)
+        self.lateral.pack(side="left", fill="y")
+        self.barra = tk.Frame(self, bg=e.SUPERFICIE)
+        self._armar_barra()
+        self.zona = tk.Frame(self, bg=e.FONDO)
+        self.zona.pack(side="top", fill="both", expand=True)
+        self._menu(self.winfo_width() < px(1180) if self.winfo_width() > 10 else False)
+        self.ir(self.actual)
+
+    def rehacer(self, **cambios):
+        """Aplica otro tema, color o tamaño en el momento, sin reiniciar."""
+        self.ajustes.update(cambios)
+        self.guardar()
+        self._tema()
+        self._minimo()
+        self._construir()
+
+    # --- menú ---------------------------------------------------------------------------------------
+    def _cambio_tamano(self, ev):
+        if ev.widget is not self:
+            return
+        h, u = int(self.wm_frame(), 16), ctypes.windll.user32
+        if self.winfo_viewable() and not u.IsIconic(h):  # minimizada no cuenta: se recuerda cómo estaba antes
+            self._grande = bool(u.IsZoomed(h))
+            if self._grande:
+                self._zona_grande = e.zona(self.winfo_rootx() + self.winfo_width() // 2, self.winfo_rooty() + 40)
+            else:
+                self._normal = {"x": self.winfo_x(), "y": self.winfo_y(), "w": self.winfo_width(), "h": self.winfo_height()}
+        if self._chico is not None and (ev.width < px(1180)) != self._chico:
+            self._menu(ev.width < px(1180))
+
+    def _menu(self, chico):
+        """El menú de la izquierda. En ventanas angostas se queda en puros iconos para dejarle lugar a lo importante."""
+        self._chico = chico
+        for w in self.lateral.winfo_children():
+            w.destroy()
+        cab = bloque(self.lateral)
+        cab.pack(fill="x", padx=px(12 if chico else 18), pady=(px(18), px(14)))
+        self._logo = self._logo_de(44)
+        etiqueta(cab, image=self._logo).pack(side="top" if chico else "left")
+        if not chico:
+            t = bloque(cab)
+            t.pack(side="left", padx=(px(10), 0))
+            etiqueta(t, "Generador de boletas", "semi").pack(anchor="w")
+            etiqueta(t, "koy · rifas y sorteos", "chico", e.TEXTO_3).pack(anchor="w")
+        self.nav = {}
+        for item in MENU:
+            if not item:
+                tk.Frame(self.lateral, bg=e.BORDE, height=1).pack(fill="x", padx=px(16), pady=px(8))
+                continue
+            clave, texto = item
+            c = tk.Canvas(self.lateral, bg=e.LATERAL, highlightthickness=0, bd=0, height=px(38), width=px(48 if chico else 206), cursor="hand2", takefocus=1)
+            c.pack(padx=px(8), pady=px(1))
+            c.bind("<ButtonRelease-1>", lambda ev, k=clave: self.ir(k))
+            for t in ("<Return>", "<space>"):
+                c.bind(t, lambda ev, k=clave: self.ir(k))
+            for ev, si in (("<Enter>", True), ("<Leave>", False), ("<FocusIn>", False), ("<FocusOut>", False), ("<Configure>", False)):
+                c.bind(ev, lambda ev, k=clave, si=si: self._pintar_nav(k, si), add="+")
+            if chico:
+                e.globo(c, texto)
+            self.nav[clave] = c
+
+    def _pintar_nav(self, clave, sobre=False):
+        c, texto, es = self.nav[clave], dict(m for m in MENU if m)[clave], clave == self.actual
+        W, H = c.winfo_width(), c.winfo_height()
+        c.delete("all")
+        if es or sobre:
+            e.marco(c, 0, 0, W, H, px(7), e.SUPERFICIE if es else e.mezcla(e.LATERAL, e.HOVER, .7))
+        if es:
+            c.create_rectangle(0, H * .28, px(3), H * .72, fill=e.ACENTO_T, outline="")
+        c.create_text(px(24), H / 2, text=I[clave], font=e.F["icono"], fill=e.ACENTO_T if es else e.TEXTO_2)
+        if not self._chico:
+            c.create_text(px(44), H / 2, text=texto, font=e.F["semi" if es else "texto"], fill=e.TEXTO, anchor="w")
+        if e._teclado and c.focus_displayof() is c:
+            c.create_rectangle(2, 2, W - 3, H - 3, outline=e.TEXTO)
 
     def ir(self, clave):
-        self.actual = clave
-        self.paginas[clave].tkraise()
+        """Cambia de página. Cada una se arma la primera vez que se abre."""
+        antes, self.actual = self.actual, clave
+        if clave not in self.paginas:
+            self.zona.update_idletasks()
+            clase = {"generar": PaginaBoletas, "cargar": PaginaBoletas, "mezclar": PaginaBoletas}.get(clave)
+            self.paginas[clave] = clase(self.zona, self, clave) if clase else paginas.PAGINAS[clave](self.zona, self)
+            self.paginas[clave].place(relwidth=1, relheight=1)
+        elif antes != clave and hasattr(self.paginas[clave], "al_mostrar"):
+            self.paginas[clave].al_mostrar()
+        self.paginas[clave].lift()
         for k in self.nav:
             self._pintar_nav(k)
+        return self.paginas[clave]
 
-    # --- utilidades ---------------------------------------------------------------------------
-    def _combo(self, f, valores, inicial, ancho=20):
-        c = ttk.Combobox(f, values=valores, width=ancho, state="readonly")
-        c.set(inicial)
-        return c
+    def _principal(self):
+        p = self.paginas.get(self.actual)
+        if p and not self.intro and hasattr(p, "principal") and not self.editor and not e.Dialogo.abiertos:
+            p.principal()
 
-    # --- estilos guardados ---------------------------------------------------------------------
-    def _selector_perfil(self, master, bg=e.FONDO):
-        f = tk.Frame(master, bg=bg)
-        tk.Label(f, text=e.I["perfil"], font=e.F["icono"], fg=e.TEXTO_2, bg=bg).pack(side="left")
-        tk.Label(f, text="Estilo", font=e.F["texto"], fg=e.TEXTO_2, bg=bg).pack(side="left", padx=(8, 8))
-        c = ttk.Combobox(f, textvariable=self.perfil, state="readonly", width=22,
-                         postcommand=lambda: c.configure(values=[SIN_ESTILO] + perfiles.listar()))
-        c.pack(side="left")
-        c.bind("<<ComboboxSelected>>", lambda ev: self._aplicar_perfil())
-        Boton(f, "Eliminar", "quitar", self._eliminar_perfil).pack(side="left", padx=(8, 0))
-        return f
+    # --- lo que se recuerda ----------------------------------------------------------------------------
+    def forma(self, modo):
+        """Lo que se va llenando en una página de imprimir. La de Generar empieza como se dejó la última vez."""
+        if modo not in self.formas:
+            d = self.formas[modo] = {**copy.deepcopy(VACIO), **(self.ajustes.get("ultimo", {}) if modo == "generar" else {"copias": int(modo == "mezclar")})}
+            p = perfiles.cargar(d["estilo"]) if d["estilo"] else None
+            if p:
+                d.update(fondo=p["fondo"], layout=copy.deepcopy(p["layout"]))
+            elif d["estilo"] or not os.path.exists(d["fondo"]):
+                d.update(estilo="", fondo="", layout=None)
+            try:
+                if fechas.leer(d["fecha"]) < date.today():
+                    raise ValueError
+            except ValueError:
+                d["fecha"] = f"{date.today():%d/%m/%Y}"
+        return self.formas[modo]
 
-    def _aplicar_perfil(self):
-        """Llena los datos de generación y la imagen con los del estilo elegido."""
-        p = perfiles.cargar(self.perfil.get())
-        if not p:
-            self.perfil.set(SIN_ESTILO)
-            return
-        g = p["generar"]
-        for combo, k in [(self.g_dig, "digitos"), (self.g_nb, "numeros"), (self.g_grupos, "grupos"),
-                         (self.g_hoja, "por_hoja"), (self.g_modo, "modo"), (self.g_rep, "reparto")]:
-            combo.set(g.get(k, combo.get()))
-        self.g_sec.set(g.get("secuencia", True))
-        for entrada, k in [(self.g_tel, "telefono"), (self.g_rifa, "rifa"), (self.g_cad, "caducidad")]:
-            entrada.delete(0, "end")
-            entrada.insert(0, g.get(k, ""))
-        self.g_fondo.set(p["fondo"])
-        self.c_fondo.set(p["fondo"])
+    def renombrado(self, viejo, nuevo):
+        """Un estilo cambió de nombre o de carpeta: las páginas que lo tienen elegido lo siguen teniendo."""
+        p = perfiles.cargar(nuevo)
+        for d in self.formas.values():
+            if d["estilo"] == viejo:
+                d.update(estilo=nuevo, fondo=p["fondo"], layout=copy.deepcopy(p["layout"]))
 
-    def _eliminar_perfil(self):
-        nombre = self.perfil.get()
-        if nombre == SIN_ESTILO:
-            return
-        if messagebox.askyesno("Eliminar estilo", f"¿Eliminar el estilo \"{nombre}\"? No se puede deshacer."):
-            perfiles.eliminar(nombre)
-            self.perfil.set(SIN_ESTILO)
+    def recientes(self, campo):
+        return self.ajustes["recientes"].get(campo, [])
 
-    def _guardar_perfil(self, fondo, layout, por_hoja, parent):
-        """Guarda lo que está en pantalla (datos + imagen + acomodo + hoja) como un estilo con nombre."""
-        actual = self.perfil.get()
-        nombre = simpledialog.askstring("Guardar como estilo", "Nombre del estilo:", parent=parent,
-                                        initialvalue="" if actual == SIN_ESTILO else actual)
-        if not nombre:
-            return
-        if nombre in perfiles.listar() and nombre != actual and not messagebox.askyesno(
-                "Guardar como estilo", f"Ya existe \"{nombre}\". ¿Reemplazarlo?", parent=parent):
-            return
-        generar = {"digitos": self.g_dig.get(), "numeros": self.g_nb.get(), "grupos": self.g_grupos.get(),
-                   "por_hoja": str(por_hoja), "secuencia": self.g_sec.get(), "modo": self.g_modo.get(),
-                   "reparto": self.g_rep.get(), "telefono": self.g_tel.get(), "rifa": self.g_rifa.get(),
-                   "caducidad": self.g_cad.get()}
-        try:
-            self.perfil.set(perfiles.guardar(nombre, generar, fondo, copy.deepcopy(layout)))
-        except (ValueError, OSError) as ex:
-            return messagebox.showerror("Error", f"No se pudo guardar el estilo.\n{ex}", parent=parent)
-        messagebox.showinfo("Estilo guardado", f"Se guardó \"{self.perfil.get()}\". Elíjalo en Estilo para usarlo "
-                            "las próximas veces.", parent=parent)
+    def recordar(self, campo, valor):
+        """Lo último escrito en un campo, sin repetir y lo más nuevo primero."""
+        valor = valor.strip()
+        if valor:
+            self.ajustes["recientes"][campo] = [valor, *(v for v in self.recientes(campo) if v.lower() != valor.lower())][:12]
 
-    def _layout_perfil(self, fondo):
-        """El acomodo fijo del estilo, solo si se usa la imagen del estilo (otra imagen lleva otro acomodo)."""
-        p = perfiles.cargar(self.perfil.get())
-        if p and Path(fondo).resolve() == Path(p["fondo"]).resolve():
-            return p["layout"]
-        return None
+    def olvidar(self, campo, valor):
+        self.ajustes["recientes"][campo] = [v for v in self.recientes(campo) if v != valor]
+        self.guardar()
 
-    def _selector_fondo(self, cuerpo, var):
-        fr = tk.Frame(cuerpo, bg=e.SUPERFICIE)
-        ttk.Entry(fr, textvariable=var).pack(side="left", fill="x", expand=True)
-        Boton(fr, "Examinar", "carpeta", lambda: self._elegir_fondo(var)).pack(side="left", padx=(8, 0))
-        return fr
-
-    def _elegir_fondo(self, var):
-        ruta = filedialog.askopenfilename(initialdir=AQUI / "fondos", filetypes=TIPOS)
-        if ruta:
-            var.set(ruta)
-
-    def _abrir_editor(self, fondo, grupos, nums_por_grupo, cols, por_hoja, siguiente):
-        """Paso 2: ventana del editor de plantilla. siguiente(fondo, layout, cols, por_hoja) se llama al pulsar Generar."""
-        layout = self._layout_perfil(fondo)
-        win = tk.Toplevel(self)
-        win.title("Acomodar plantilla")
-        win.configure(bg=e.FONDO)
-        ajustar_a_pantalla(win, 1180, 860)
-        win.transient(self)
-
-        def terminar(*args):
-            win.destroy()
-            siguiente(*args)
-
-        ed = Editor(win, al_terminar=terminar,
-                    al_guardar_estilo=lambda f, lay, ph: self._guardar_perfil(f, lay, ph, win))
-        ed.pack(fill="both", expand=True)
-        if not ed.preparar(fondo, grupos, nums_por_grupo, cols, por_hoja, layout):
-            win.destroy()
-            return
-        if self.q_usar.get() and self.q_link.get().strip():  # el QR de la página Código QR va en la plantilla
-            ed.vars[("qr", "link")].set(self.q_link.get().strip())
-        win.grab_set()
-        self.editor_win = ed  # para pruebas
-
-    def _imprimir(self, boletas, fondo, cols, por_hoja, carpeta, layout=None):
-        ruta = Path(carpeta) / "impresion.html"
-        try:
-            hojas = generar_html(boletas, fondo, ruta, cols, por_hoja, layout=layout)
-            self.config(cursor="watch")
-            self.update()
-            pdf = ruta.with_suffix(".pdf")
-            hay_pdf = exportar_pdf(ruta, pdf)
-        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            messagebox.showerror("Error", f"No se pudo generar la impresión.\n{e}")
-            return
-        finally:
-            self.config(cursor="")
-        if hay_pdf:
-            texto = (f"Impresión de {hojas} hojas guardada en:\n{pdf}\n\nAl imprimir el PDF elija "
-                     "'Tamaño real' (100%), no 'Ajustar'. ¿Desea abrirlo?")
-        else:
-            texto = (f"Impresión de {hojas} hojas guardada en:\n{ruta}\n\nNo se encontró Edge/Chrome para hacer el PDF. "
-                     "Al imprimir elija Márgenes: Ninguno, Escala: 100% y Gráficos de fondo. ¿Desea abrirlo?")
-        if messagebox.askyesno("Información", texto):
-            os.startfile(pdf if hay_pdf else ruta)
-
-    # --- página generar ------------------------------------------------------------------------
-    def _pag_generar(self, p):
-        encabezado(p, "Generar boletas", "Configure los números y los datos. Después acomodará la plantilla y "
-                   "elegirá dónde guardar").pack(anchor="w")
-        fila = tk.Frame(p, bg=e.FONDO)
-        fila.pack(fill="x", pady=(16, 20))
-        pasos(fila, 1).pack(side="left")
-        self.perfil = tk.StringVar(value=SIN_ESTILO)
-        self._selector_perfil(fila).pack(side="right")
-        rejilla = tk.Frame(p, bg=e.FONDO)
-        rejilla.pack(fill="x")
-        rejilla.columnconfigure((0, 1), weight=1, uniform="col")
-
-        t, c = tarjeta(rejilla, "numeros", "Números", "Cuántos números lleva cada boleta y cómo se reparten")
-        t.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.g_dig = campo(c, 0, "Dígitos", self._combo(c, ["3", "4", "5"], "5"), "5 dígitos: del 00000 al 99999")
-        self.g_nb = campo(c, 1, "Números por boleta", self._combo(c, [str(i) for i in range(1, 26)], "20"))
-        self.g_grupos = campo(c, 2, "Grupos por boleta", self._combo(c, ["1", "2", "4"], "4"), "Un cuadro por grupo")
-        self.g_hoja = campo(c, 3, "Boletas por hoja", self._combo(c, [str(i) for i in range(1, 31)], "8"))
-        self.g_cols = self._combo(c, ["4"], "4")  # ya no se muestra: las columnas se calculan solas al imprimir
-        self.g_sec = tk.BooleanVar(value=True)
-        campo(c, 4, "Secuencia", ttk.Checkbutton(c, text="Generar números en secuencia", variable=self.g_sec))
-        self.g_modo = campo(c, 5, "Secuencia en", self._combo(c, ["Primer número", "Todos"], "Primer número"))
-        self.g_rep = campo(c, 6, "Reparto", self._combo(c, ["Normal", "Varios", "Tepito"], "Tepito"))
-
-        t, c = tarjeta(rejilla, "datos", "Datos impresos en la boleta", "Se imprimen en cada boleta. Deje vacío lo que no use")
-        t.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        self.g_fecha = campo(c, 0, "Fecha de generación", ttk.Entry(c), "Formato dd/mm/aaaa")
-        self.g_fecha.insert(0, date.today().strftime("%d/%m/%Y"))
-        self.g_tel = campo(c, 1, "Teléfono", ttk.Entry(c))
-        self.g_rifa = campo(c, 2, "Nombre de la rifa", ttk.Entry(c))
-        self.g_cad = campo(c, 3, "Caducidad", ttk.Entry(c), "Por ejemplo: 2 días")
-
-        t, c = tarjeta(rejilla, "imagen", "Imagen de la boleta", "El diseño sobre el que se imprimen los números: jpg, jpeg, png o pdf")
-        t.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
-        self.g_fondo = tk.StringVar(value=str(AQUI / "fondos" / "verde" / "1_Amarillo.jpg"))
-        campo(c, 0, "Archivo", self._selector_fondo(c, self.g_fondo))
-
-        pie = tk.Frame(p, bg=e.FONDO)
-        pie.pack(fill="x", pady=(20, 0))
-        Boton(pie, "Siguiente: acomodar plantilla", "siguiente", self._generar, primario=True).pack(side="right")
-        self.g_prog = ttk.Progressbar(pie, length=240)  # se muestra solo mientras genera
-
-    def _motor(self, por_hoja):
-        return Motor(int(self.g_dig.get()), int(self.g_nb.get()), por_hoja, int(self.g_grupos.get()),
-                     secuencia=self.g_sec.get(), modo="todos" if self.g_modo.get() == "Todos" else "primer",
-                     reparto=self.g_rep.get().lower(), rng=random.SystemRandom())
-
-    def _generar(self):
-        """Paso 1: revisa los datos y abre el editor; la generación se hace al terminar el editor."""
-        try:
-            leer_fecha(self.g_fecha.get())
-            m = self._motor(int(self.g_hoja.get()))
-        except ValueError as e:
-            messagebox.showerror("Error", str(e) if "time data" not in str(e) else "Fecha inválida (dd/mm/aaaa)")
-            return
-        self._abrir_editor(self.g_fondo.get(), m.grupos, m.por_grupo, int(self.g_cols.get()), int(self.g_hoja.get()),
-                           self._generar_final)
-
-    def _generar_final(self, fondo, layout, cols, por_hoja):
-        """Paso 3: elegir dónde guardar, generar e imprimir con la plantilla acomodada."""
-        try:
-            fecha = leer_fecha(self.g_fecha.get())
-            motor = self._motor(por_hoja)
-        except ValueError as e:
-            messagebox.showerror("Error", str(e))
-            return
-        carpeta = filedialog.askdirectory(title="Paso 3 de 3: ¿Dónde crear la carpeta de esta generación?")
-        if not carpeta:
-            return
-        carpeta = carpeta_del_dia(carpeta)
-
-        self.g_prog.pack(side="right", padx=16)
-
-        def progreso(i, total):
-            if i % 200 == 0 or i == total:
-                self.g_prog["value"] = 100 * i / total
-                self.update_idletasks()
-
-        boletas = motor.generar(fecha, self.g_tel.get(), self.g_rifa.get(), self.g_cad.get(), progreso)
-        config = {"digitos": motor.d, "boletas_por_hoja": por_hoja, "columnas": cols}
-        guardar_generacion(os.path.join(carpeta, "generacion.gnb"), boletas, config)
-        guardar_sobrantes(os.path.join(carpeta, "sobrantes.txt"), motor.sobrantes(), fecha)
-        self.boletas, self.config_gen = boletas, config
-        self.g_prog.pack_forget()
-        messagebox.showinfo("Informacion", f"Generación Terminada Exitosamente\n{len(boletas)} boletas, "
-                                           f"{len(motor.sobrantes())} números sobrantes.")
-        self._imprimir(boletas, fondo, cols, por_hoja, carpeta, layout)
-
-    # --- página volver a imprimir ---------------------------------------------------------------
-    def _pag_cargar(self, p):
-        encabezado(p, "Volver a imprimir", "Abra una generación guardada e imprímala otra vez con los mismos números, "
-                   "con la misma imagen u otra").pack(anchor="w", pady=(0, 20))
-        t, c = tarjeta(p, "cargar", "Generación guardada", "El archivo generacion.gnb que está en la carpeta de cada generación")
-        t.pack(fill="x")
-        Boton(c, "Abrir archivo .gnb", "carpeta", self._cargar).grid(row=0, column=0, sticky="w")
-        self.c_info = Estado(c)
-        self.c_info.grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        self.c_info.mostrar("info", "Ninguna generación abierta")
-        t, c = tarjeta(p, "imagen", "Imagen de la boleta", "Puede ser la misma de antes u otra")
-        t.pack(fill="x", pady=(16, 0))
-        self.c_fondo = tk.StringVar(value=str(AQUI / "fondos" / "verde" / "1_Amarillo.jpg"))
-        campo(c, 0, "Archivo", self._selector_fondo(c, self.c_fondo))
-        campo(c, 1, "Estilo", self._selector_perfil(c, e.SUPERFICIE), "Con un estilo, la impresión usa sus medidas guardadas")
-        pie = tk.Frame(p, bg=e.FONDO)
-        pie.pack(fill="x", pady=(20, 0))
-        Boton(pie, "Siguiente: acomodar plantilla", "siguiente", self._reimprimir, primario=True).pack(side="right")
-
-    def _cargar(self):
-        ruta = filedialog.askopenfilename(filetypes=[("Generacion Boletas", "*.gnb")])
-        if not ruta:
-            return
-        try:
-            data = cargar_generacion(ruta)
-        except (ValueError, OSError) as e:
-            self.c_info.mostrar("error", f"No se pudo abrir el archivo: {e}")
-            return
-        self.boletas, self.config_gen, self.c_ruta = data["boletas"], data["config"], ruta
-        self.c_info.mostrar("ok", f"{len(self.boletas):,} boletas abiertas de {Path(ruta).name}")
-
-    def _reimprimir(self):
-        if not self.boletas:
-            self.c_info.mostrar("error", "Primero abra un archivo .gnb")
-            return
-        c, b = self.config_gen, self.boletas[0]["grupos"]
-
-        def final(fondo, layout, cols, por_hoja):
-            carpeta = filedialog.askdirectory(title="¿Dónde crear la carpeta de la impresión?")
-            if carpeta:
-                self._imprimir(self.boletas, fondo, cols, por_hoja, carpeta_del_dia(carpeta), layout)
-
-        self._abrir_editor(self.c_fondo.get(), len(b), len(b[0]), c.get("columnas", 2), c.get("boletas_por_hoja", 4), final)
-
-    # --- página buscar ---------------------------------------------------------------------------
-    def _pag_buscar(self, p):
-        encabezado(p, "Buscar número", "Encuentre en qué boleta, hoja y grupo quedó un número de la "
-                   "generación abierta").pack(anchor="w", pady=(0, 20))
-        t, c = tarjeta(p, "buscar", "Número")
-        t.pack(fill="x")
-        fila = tk.Frame(c, bg=e.SUPERFICIE)
-        self.b_num = ttk.Entry(fila, width=24)
-        self.b_num.pack(side="left")
-        self.b_num.bind("<Return>", lambda ev: self._buscar())
-        Boton(fila, "Buscar", "buscar", self._buscar, primario=True).pack(side="left", padx=(8, 0))
-        campo(c, 0, "Número a buscar", fila)
-        self.b_res = Estado(c)
-        self.b_res.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-
-    def _buscar(self):
-        n = self.b_num.get().strip()
-        if not self.boletas:
-            return self.b_res.mostrar("error", "No hay generación abierta. Genere boletas o ábralas en Volver a imprimir")
-        if not n.isdigit():
-            return self.b_res.mostrar("error", "Escriba solo dígitos")
-        n = n.zfill(self.config_gen.get("digitos", 5))
-        r = buscar_numero(self.boletas, n, self.config_gen.get("boletas_por_hoja", 4))
+    def carpeta(self, clave, defecto=None):
+        """La última carpeta usada para algo. Si ya no existe, la más cercana que sí."""
+        r = self.ajustes["carpetas"].get(clave)
         if r:
-            self.b_res.mostrar("ok", f"{n} está en la boleta {r[0]:,}, hoja {r[1]:,}, grupo {r[2]}")
-        else:
-            self.b_res.mostrar("error", f"{n} no está en ninguna boleta")
+            r = Path(r)
+            while not r.is_dir() and r.parent != r:
+                r = r.parent
+            if r.is_dir() and r.parent != r:
+                return r
+        for r in (defecto, Path.home() / "Downloads", Path.home() / "Documents", Path.home()):
+            if r and Path(r).is_dir():
+                return Path(r)
 
-    # --- página verificar ------------------------------------------------------------------------
-    def _pag_verificar(self, p):
-        encabezado(p, "Verificar código", "Compruebe que el código impreso en una boleta corresponde a su fecha "
-                   "de generación").pack(anchor="w", pady=(0, 20))
-        t, c = tarjeta(p, "verificar", "Datos de la boleta")
-        t.pack(fill="x")
-        self.v_cod = campo(c, 0, "Código", ttk.Entry(c, width=28), "Los 17 dígitos impresos en la boleta")
-        self.v_fecha = campo(c, 1, "Fecha de generación", ttk.Entry(c, width=28), "dd/mm/aaaa")
-        self.v_fecha.bind("<Return>", lambda ev: self._verificar())
-        fila = tk.Frame(c, bg=e.SUPERFICIE)
-        fila.grid(row=4, column=1, sticky="w", pady=(4, 0))
-        Boton(fila, "Verificar", "verificar", self._verificar, primario=True).pack(side="left")
-        self.v_res = Estado(c)
-        self.v_res.grid(row=5, column=0, columnspan=2, sticky="w", pady=(12, 0))
+    def poner_carpeta(self, clave, ruta):
+        self.ajustes["carpetas"][clave] = str(ruta)
+        self.guardar()
 
-    def _verificar(self):
-        try:
-            ok = validar_codigo(self.v_cod.get(), leer_fecha(self.v_fecha.get()))
-        except ValueError:
-            return self.v_res.mostrar("error", "Fecha inválida. Use dd/mm/aaaa")
-        self.v_res.mostrar("ok", "Código válido para esa fecha") if ok else \
-            self.v_res.mostrar("error", "Código inválido para esa fecha")
+    def fondos(self):
+        r = self.ajustes["carpetas"].get("fondos")
+        return Path(r) if r and Path(r).is_dir() else perfiles.FONDOS
 
-    # --- página repetidos ------------------------------------------------------------------------
-    def _pag_repetidos(self, p):
-        encabezado(p, "Revisar repetidos", "Compruebe que ningún número aparezca en más de una boleta").pack(
-            anchor="w", pady=(0, 20))
-        acciones = tk.Frame(p, bg=e.FONDO)
-        acciones.pack(fill="x")
-        Boton(acciones, "Abrir archivo .gnb", "carpeta", lambda: self._revisar(True)).pack(side="left")
-        Boton(acciones, "Usar la generación abierta", "documento", lambda: self._revisar(False)).pack(side="left", padx=(8, 0))
-        cifras = tk.Frame(p, bg=e.FONDO)
-        cifras.pack(fill="x", pady=(16, 0))
-        cifras.columnconfigure((0, 1, 2), weight=1, uniform="c")
-        self.r_cifras = {}
-        for i, (k, texto) in enumerate([("boletas", "Boletas"), ("numeros", "Números impresos"), ("rep", "Repetidos")]):
-            t = tk.Frame(cifras, bg=e.SUPERFICIE, highlightthickness=1, highlightbackground=e.BORDE)
-            t.grid(row=0, column=i, sticky="nsew", padx=[(0, 6), (3, 3), (6, 0)][i])
-            tk.Label(t, text=texto, font=e.F["texto"], fg=e.TEXTO_2, bg=e.SUPERFICIE).pack(anchor="w", padx=20, pady=(16, 0))
-            self.r_cifras[k] = tk.Label(t, text="—", font=e.F["cifra"], fg=e.TEXTO, bg=e.SUPERFICIE)
-            self.r_cifras[k].pack(anchor="w", padx=20, pady=(0, 16))
-        t, c = tarjeta(p, "repetidos", "Resultado")
-        t.pack(fill="both", expand=True, pady=(16, 0))
-        self.r_estado = Estado(c)
-        self.r_estado.pack(anchor="w")
-        self.r_estado.mostrar("info", "Abra un archivo o use la generación abierta")
-        self.r_txt = tk.Text(c, height=10, relief="flat", bg=e.FONDO, fg=e.TEXTO, font=("Cascadia Mono", 10),
-                             padx=12, pady=8, highlightthickness=0)
-        self.r_txt.pack(fill="both", expand=True, pady=(12, 0))
+    def guardar(self):
+        if "generar" in self.formas:
+            self.ajustes["ultimo"] = {k: v for k, v in self.formas["generar"].items() if k not in ("origen", "a_mano", "guardar", "titulo", "nombres")}
+        perfiles.guardar_ajustes(self.ajustes)
 
-    def _revisar(self, de_archivo):
-        boletas, nombre = self.boletas, "la generación abierta"
-        if de_archivo:
-            ruta = filedialog.askopenfilename(filetypes=[("Generacion Boletas", "*.gnb")])
-            if not ruta:
-                return
+    # --- avisos y tareas chicas ---------------------------------------------------------------------------
+    def avisar(self, texto, tipo="ok", acciones=(), detalle=None, segundos=None):
+        e.Aviso(self, texto, tipo, acciones, segundos or (12 if tipo == "error" else 7), detalle)
+
+    def despues(self, f):
+        """Hace f cuando la ventana esté desocupada, de una en una (miniaturas): así nunca se traba."""
+        self._luego.append(f)
+        if len(self._luego) == 1:
+            self.after(1, self._una)
+
+    def _una(self):
+        if self._luego:
             try:
-                boletas, nombre = cargar_generacion(ruta)["boletas"], Path(ruta).name
-            except (ValueError, OSError, KeyError) as ex:
-                return self.r_estado.mostrar("error", f"No se pudo abrir el archivo: {ex}")
-        if not boletas:
-            return self.r_estado.mostrar("error", "No hay generación abierta. Abra un archivo .gnb")
-        total, rep = repetidos(boletas)
-        self.r_cifras["boletas"]["text"] = f"{len(boletas):,}"
-        self.r_cifras["numeros"]["text"] = f"{total:,}"
-        self.r_cifras["rep"].configure(text=f"{len(rep):,}", fg=e.ERROR if rep else e.TEXTO)
-        self.r_txt.delete("1.0", "end")
-        if not rep:
-            self.r_estado.mostrar("ok", f"Ningún número repetido en {nombre}")
-            return
-        self.r_estado.mostrar("error", (f"{len(rep):,} números aparecen" if len(rep) > 1 else "1 número aparece")
-                             + f" más de una vez en {nombre}")
-        self.r_txt.insert("1.0", "\n".join(f"{n}   " + ",  ".join(f"boleta {b:,} grupo {g}" for b, g in donde)
-                                           for n, donde in sorted(rep.items())))
+                self._luego[0]()
+            finally:
+                self._luego.popleft()
+                if self._luego:
+                    self.after(1, self._una)
 
-    # --- página código QR --------------------------------------------------------------------------
-    def _pag_qr(self, p):
-        encabezado(p, "Código QR", "Haga un QR con un enlace y póngalo en las boletas. El QR lleva el enlace "
-                   "adentro, así que no caduca: funciona mientras el enlace exista").pack(anchor="w", pady=(0, 20))
-        t, c = tarjeta(p, "qr", "Enlace", "Página, WhatsApp, Facebook o lo que quiera que abra al escanearlo")
-        t.pack(fill="x")
-        self.q_link = tk.StringVar(value=self.ajustes.get("qr_link", ""))
-        campo(c, 0, "Enlace", ttk.Entry(c, textvariable=self.q_link), "Por ejemplo: https://wa.me/528711234567")
-        self.q_usar = tk.BooleanVar(value=self.ajustes.get("qr_usar", False))
-        campo(c, 1, "En las boletas", ttk.Checkbutton(c, text="Imprimir este QR en las boletas", variable=self.q_usar),
-              "Su lugar y tamaño se acomodan en el paso Plantilla, y se guardan con el estilo")
-        t, c = tarjeta(p, "ojo", "Vista previa", "Escanéelo con el celular para probarlo")
-        t.pack(fill="x", pady=(16, 0))
-        self.q_vista = tk.Label(c, bg=e.SUPERFICIE)
-        self.q_vista.grid(row=0, column=0, sticky="w")
-        self.q_estado = Estado(c)
-        self.q_estado.grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        pie = tk.Frame(p, bg=e.FONDO)
-        pie.pack(fill="x", pady=(20, 0))
-        Boton(pie, "Guardar imagen del QR", "documento", self._guardar_qr).pack(side="right")
+    def _falla(self, tipo, valor, traza):
+        """Un error que no se esperaba: se anota y se avisa, sin cerrar el programa."""
+        import traceback
+        texto = "".join(traceback.format_exception(tipo, valor, traza))
+        print(texto, file=sys.stderr) if sys.stderr else None
+        try:
+            with open(perfiles.BASE / "errores.txt", "a", encoding="utf-8") as fh:
+                fh.write(f"--- {datetime.now():%d/%m/%Y %H:%M} · versión {e.VERSION}\n{texto}\n")
+        except OSError:
+            pass
+        self.avisar("Algo no salió bien", "error", detalle="Puede seguir trabajando. Quedó anotado en errores.txt, junto al programa")
 
-        def cambio(*_):
-            self.ajustes.update(qr_link=self.q_link.get().strip(), qr_usar=self.q_usar.get())
-            guardar_ajustes(self.ajustes)
-            link = self.q_link.get().strip()
-            if not link:
-                self.q_vista.configure(image="", text="Escriba un enlace", fg=e.TEXTO_3)
-                return self.q_estado.mostrar("info", "Sin enlace no se imprime QR")
-            try:
-                self._q_img = tk.PhotoImage(data=qr_png_b64(link, 200))
-            except Exception as ex:  # enlace demasiado largo para un QR
-                return self.q_estado.mostrar("error", f"No se pudo hacer el QR: {ex}")
-            self.q_vista.configure(image=self._q_img, text="")
-            self.q_estado.mostrar("ok", "Listo. " + ("Se imprimirá en las boletas" if self.q_usar.get()
-                                                     else "Marque la casilla para imprimirlo en las boletas"))
-        self.q_link.trace_add("write", cambio)
-        self.q_usar.trace_add("write", cambio)
-        cambio()
+    def editar(self, pagina, vista="boleta", estado=None):
+        self.editor = Editor(self, pagina, vista, estado)
 
-    def _guardar_qr(self):
-        link = self.q_link.get().strip()
-        if not link:
-            return self.q_estado.mostrar("error", "Primero escriba un enlace")
-        ruta = filedialog.asksaveasfilename(defaultextension=".png", initialfile="codigo_qr.png",
-                                            filetypes=[("Imagen PNG", "*.png")])
-        if ruta:
-            import segno
-            segno.make(link, error="m").save(ruta, scale=20, border=2)
-            self.q_estado.mostrar("ok", f"Imagen guardada en {ruta}")
+    # --- impresiones en proceso ------------------------------------------------------------------------------
+    def _armar_barra(self):
+        b = self.barra
+        self.b_txt = etiqueta(b, "", "semi")
+        self.b_txt.pack(side="left", padx=(px(20), px(14)), pady=px(12))
+        Boton(b, "Cancelar", None, self._cancelar, "sutil", alto=30).pack(side="right", padx=px(12))
+        self.b_pct = etiqueta(b, "0 %", "seccion", e.ACENTO_T, width=6, anchor="e")
+        self.b_pct.pack(side="right", padx=(px(10), 0))
+        self.b_av = e.Avance(b, 200, 10)
+        self.b_av.pack(side="left", fill="x", expand=True)
 
-    # --- página personalizar ---------------------------------------------------------------------------
-    def _pag_personalizar(self, p):
-        encabezado(p, "Personalizar", "Apariencia del programa, contraseña y copia de sus estilos").pack(
-            anchor="w", pady=(0, 20))
-        t, c = tarjeta(p, "personalizar", "Apariencia")
-        t.pack(fill="x")
-        tema = campo(c, 0, "Tema", self._combo(c, list(e.TEMAS), e.TEMA, 14), "Al cambiarlo, el programa se reinicia")
-        tema.bind("<<ComboboxSelected>>", lambda ev: self._cambiar_tema(tema.get()))
-        zoom = campo(c, 1, "Tamaño de la interfaz", self._combo(c, [f"{z} %" for z in e.ZOOMS],
-                                                                f"{self.ajustes.get('zoom') or 100} %", 14),
-                     "Si el programa no cabe en la pantalla, elija uno más chico")
+    def encolar(self, lista, estilo=""):
+        for t in lista:
+            t.estilo = estilo
+        self._total = len(lista) + (self._total if self.cola.lista else 0)
+        self.cola.agregar(lista)
+        self.guardar()
+        self._vigilar()
 
-        def cambiar_zoom(ev):
-            z = int(zoom.get().split()[0])
-            e.cambiar_zoom(z)
-            self.ajustes["zoom"] = z
-            guardar_ajustes(self.ajustes)
-        zoom.bind("<<ComboboxSelected>>", cambiar_zoom)
-
-        t, c = tarjeta(p, "candado", "Contraseña", "Si pone una, el programa la pedirá cada vez que se abra")
-        t.pack(fill="x", pady=(16, 0))
-        self.p_clave = Estado(c)
-        self.p_clave.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
-        fila = tk.Frame(c, bg=e.SUPERFICIE)
-        fila.grid(row=1, column=0, columnspan=2, sticky="w")
-        Boton(fila, "Poner o cambiar contraseña", "candado", self._poner_clave).pack(side="left")
-        Boton(fila, "Quitar contraseña", "quitar", self._quitar_clave).pack(side="left", padx=(8, 0))
-        self._mostrar_clave()
-
-        t, c = tarjeta(p, "perfil", "Copia de estilos", "Guarde todos sus estilos (con imagen, textos, posiciones, QR "
-                       "y medidas) en un archivo .zip para pasarlos a otra computadora o a una instalación nueva")
-        t.pack(fill="x", pady=(16, 0))
-        fila = tk.Frame(c, bg=e.SUPERFICIE)
-        fila.grid(row=0, column=0, columnspan=2, sticky="w")
-        Boton(fila, "Exportar estilos", "exportar", self._exportar_estilos).pack(side="left")
-        Boton(fila, "Importar estilos", "importar", self._importar_estilos).pack(side="left", padx=(8, 0))
-        self.p_estilos = Estado(c)
-        self.p_estilos.grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        self.p_estilos.mostrar("info", f"{len(perfiles.listar())} estilos guardados en esta computadora")
-
-    def _cambiar_tema(self, tema):
-        if tema == e.TEMA:
-            return
-        self.ajustes["tema"] = tema
-        guardar_ajustes(self.ajustes)
-        if messagebox.askyesno("Tema", f"Tema {tema.lower()} guardado. ¿Reiniciar el programa ahora para verlo?"):
-            args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
-            subprocess.Popen(args)
-            self.destroy()
-
-    def _mostrar_clave(self):
-        if self.ajustes.get("clave"):
-            self.p_clave.mostrar("ok", "El programa pide contraseña al abrir")
+    def _vigilar(self):
+        """Diez veces por segundo mira el avance, anota las que terminan y avisa al acabar todas."""
+        if getattr(self, "_vigia", None):
+            self.after_cancel(self._vigia)
+            self._vigia = None
+        for t in self.cola.recoger():
+            if t.estado == "listo":
+                self.ajustes.setdefault("generaciones", []).insert(0, {**trabajos.registro(t, f"{datetime.now():%d/%m/%Y %H:%M}"), "estilo": t.estilo})
+                self.abierta = {"ruta": str(t.archivos["gnb"]), "boletas": t.resultado[0], "config": t.resultado[1]}
+                t.resultado = None
+            self._listos.append(t)
+            self.guardar()
+        lista = self.cola.lista
+        if lista:
+            t = lista[0]
+            n = self._total - len(lista) + 1
+            self.b_txt.configure(text=f"{t.nombre}  ·  {t.paso}" + (f"  ·  {n} de {self._total}" if self._total > 1 else ""))
+            self.b_av.poner(t.pct)
+            self.b_pct.configure(text=f"{t.pct:.0f} %")
+            if not self.barra.winfo_manager():
+                self.barra.pack(side="bottom", fill="x", before=self.zona)
         else:
-            self.p_clave.mostrar("info", "Sin contraseña")
+            self.barra.pack_forget()
+        if "generaciones" in self.paginas:
+            self.paginas["generaciones"].avance(lista)
+        if lista:
+            self._vigia = self.after(100, self._vigilar)
+        elif self._listos:
+            self._terminadas()
 
-    def _confirmar_clave_actual(self):
-        guardada = self.ajustes.get("clave")
-        if not guardada:
-            return True
-        clave = simpledialog.askstring("Contraseña", "Contraseña actual:", show="*", parent=self)
-        if clave is not None and not perfiles.clave_correcta(clave, guardada):
-            messagebox.showerror("Contraseña", "La contraseña actual no es correcta")
-            return False
-        return clave is not None
+    def _terminadas(self):
+        """Un solo aviso cuando acaba toda la cola."""
+        todos, self._listos = self._listos, []
+        bien, mal = [t for t in todos if t.estado == "listo"], [t for t in todos if t.estado == "error"]
+        for p in self.paginas.values():
+            if hasattr(p, "refrescar"):
+                p.refrescar()
+        if mal:
+            return self.avisar(f"No se pudo terminar {mal[0].nombre}", "error", detalle=mal[0].error, segundos=20)
+        if not bien:
+            return self.avisar("Impresión cancelada", "info")
+        t = bien[0]
+        abrir = lambda ruta: lambda: os.startfile(ruta)
+        imprimir = "Al imprimir, que diga «Tamaño real» y no «Ajustar»."
+        if len(bien) == 1:
+            self.avisar(f"Listo: {t.nombre}", detalle=f"{t.hojas:,} hojas. {imprimir}", acciones=[("Abrir PDF", abrir(t.archivos["pdf"])), ("Abrir carpeta", abrir(t.carpeta))], segundos=15)
+        else:
+            self.avisar(f"Listas {len(bien)} impresiones", detalle=f"{sum(x.hojas for x in bien):,} hojas. {imprimir}",
+                        acciones=[("Abrir carpeta", abrir(t.carpeta)), ("Verlas", lambda: self.ir("generaciones"))], segundos=15)
+        if self.ajustes.get("abrir_pdf"):
+            os.startfile(t.archivos["pdf"])
 
-    def _poner_clave(self):
-        if not self._confirmar_clave_actual():
-            return
-        nueva = simpledialog.askstring("Contraseña", "Nueva contraseña:", show="*", parent=self)
-        if not nueva:
-            return
-        if simpledialog.askstring("Contraseña", "Escríbala otra vez:", show="*", parent=self) != nueva:
-            return messagebox.showerror("Contraseña", "No coinciden. No se cambió la contraseña")
-        self.ajustes["clave"] = perfiles.hash_clave(nueva)
-        guardar_ajustes(self.ajustes)
-        self._mostrar_clave()
+    def _cancelar(self):
+        for t in self.cola.lista:
+            t.cancelar = True
 
-    def _quitar_clave(self):
-        if self.ajustes.get("clave") and self._confirmar_clave_actual():
-            del self.ajustes["clave"]
-            guardar_ajustes(self.ajustes)
-            self._mostrar_clave()
+    def _cerrar(self):
+        if self.cola.lista:
+            return e.confirmar(self, "Todavía se está imprimiendo", "Si sale ahora, lo que falta no se termina.", "Salir de todos modos", self._salir)
+        if self.editor and self.editor.cambiado():
+            return e.confirmar(self, "Hay cambios sin guardar en la plantilla", "Si sale ahora se pierden.", "Salir sin guardar", self._salir)
+        self._salir()
 
-    def _exportar_estilos(self):
-        if not perfiles.listar():
-            return self.p_estilos.mostrar("error", "No hay estilos guardados. Se crean en el paso Plantilla")
-        ruta = filedialog.asksaveasfilename(defaultextension=".zip", initialfile=f"estilos {date.today():%d-%m-%Y}.zip",
-                                            filetypes=[("Copia de estilos", "*.zip")])
-        if not ruta:
-            return
-        try:
-            n = perfiles.exportar(ruta)
-        except OSError as ex:
-            return self.p_estilos.mostrar("error", f"No se pudo exportar: {ex}")
-        self.p_estilos.mostrar("ok", f"{n} estilos guardados en {ruta}")
+    def _salir(self):
+        v = self._normal or {k: v for k, v in self.ajustes.get("ventana", {}).items() if k in ("x", "y", "w", "h")}
+        if self._grande:  # que abra completa en la misma pantalla donde estaba
+            x0, y0, x1, y1 = self._zona_grande
+            if v and not (x0 - 12 <= v["x"] + 40 < x1 and y0 <= v["y"] + 20 < y1):
+                v = {**v, "x": x0 + 40, "y": y0 + 20}
+            v = v or {"x": x0 + 40, "y": y0 + 20, "w": px(1320), "h": px(860)}
+        if v:
+            self.ajustes["ventana"] = {**v, "completa": self._grande}
+        self.guardar()
+        self.destroy()
 
-    def _importar_estilos(self):
-        ruta = filedialog.askopenfilename(filetypes=[("Copia de estilos", "*.zip")])
-        if not ruta:
-            return
-        try:
-            nombres = perfiles.importar(ruta)
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as ex:
-            return self.p_estilos.mostrar("error", f"No se pudo importar: {ex}")
-        self.p_estilos.mostrar("ok", f"Se importaron {len(nombres)} estilos: {', '.join(nombres)}. "
-                                     "Elíjalos en Estilo, en Generar boletas")
+    def destroy(self):
+        for pendiente in self.tk.splitlist(self.tk.call("after", "info")):
+            self.after_cancel(pendiente)
+        super().destroy()
+
+
+def otra_copia():
+    """Abre otra vez el programa (después de importar todo, para que arranque limpio)."""
+    subprocess.Popen([sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)])
 
 
 if __name__ == "__main__":
-    app = App()
-    if app.ok:
-        app.mainloop()
+    App().mainloop()

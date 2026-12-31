@@ -1,6 +1,9 @@
 # datos personales de cada usuario (contraseña cifrada, preferencias, estilos)
 ajustes.json
+errores.txt
 generador/estilos/
+generador/papelera/
+generador/respaldos/
 
 # generaciones y salidas
 *.gnb
@@ -19,3 +22,7 @@ dist/
 *.spec
 __pycache__/
 *.pyc
+
+# notas privadas del proyecto web y ajustes locales de Claude: nunca al GitHub público
+TRASPASO_PROYECTO.md
+.claude/
