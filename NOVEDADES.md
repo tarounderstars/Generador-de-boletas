@@ -4,6 +4,21 @@
 
 La 1.0 hacía el trabajo. La 2.0 se hizo de nuevo, de principio a fin: otra manera de trabajar, otro aspecto y otro motor para imprimir.
 
+## Versión 2.1: varias imágenes a la vez
+
+<p align="center"><img src="capturas/agregar.png" width="850" alt="Agregar varias imágenes"></p>
+
+- **Agregar imágenes:** marca todas las que quieras, también de varias carpetas o de la computadora. Cada una queda como estilo en la carpeta que elijas, sin acomodarla ni guardarla una por una.
+- **Se acomodan solas:** si ya acomodaste otro color del mismo diseño, toman ese acomodo con su propio color. Si no, el programa busca los recuadros y te avisa cuáles conviene revisar.
+- **Nombre automático:** «Diseño_01_Lunes_Azul» queda como LUNES, con su día del sorteo.
+
+<p align="center"><img src="capturas/varios.png" width="850" alt="Seleccionar varios estilos"></p>
+
+- **Seleccionar varios** estilos para moverlos de carpeta, eliminarlos o regresarlos de la papelera juntos. También con Ctrl + clic.
+- **Usar su acomodo en toda la carpeta:** acomodas uno y los demás quedan igual, cada uno con sus colores.
+- Las carpetas ya no llevan números al lado.
+- Se corrigió: el cursor queda listo para escribir al abrir un panel desde un menú, y «Acomodar solo» funciona en diseños de fondo casi blanco.
+
 ## Últimos detalles: 2.0.1
 
 La 2.0.1 cierra la etapa de la 2.0. Estos detalles se hicieron al final y desde ahora llevan su propio número:

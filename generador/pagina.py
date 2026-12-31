@@ -10,6 +10,7 @@ from tkinter import filedialog
 
 from PIL import Image, ImageTk
 
+import acomodo
 import dibujo
 import estilo as e
 import fechas
@@ -17,7 +18,7 @@ import perfiles
 import trabajos
 from estilo import Boton, Campo, Contador, I, Interruptor, Segmentos, Selector, bloque, etiqueta, parrafo, px, renglon, tarjeta
 from imagen import FORMATOS, TIPOS, abrir
-from impresion import cargar_layout, completar, con_cuadros, plan_hoja, ruta_layout
+from impresion import cargar_layout, completar, con_cuadros, estilo_de, plan_hoja, ruta_layout
 
 VACIO = {"estilo": "", "fondo": "", "layout": None, "fecha": "", "telefono": "", "rifa": "", "caducidad": "", "titulo": "",
          "digitos": 5, "numeros": 20, "grupos": 4, "por_hoja": 8, "secuencia": True, "secuencia_en": "Primer número",
@@ -71,12 +72,13 @@ class Miniatura(tk.Canvas):
     """Imagen con su nombre abajo. Un clic la elige, dos la editan y el derecho (o los tres puntos) abre su menú."""
     fotos = {}  # las ya hechas, para no repetirlas al cambiar de carpeta
 
-    def __init__(self, master, app, texto, hacer=None, clave=None, elegida=False, clic=None, doble=None, menu=None, detalle="", icono=None, W=78, H=114, renglones=2):
+    def __init__(self, master, app, texto, hacer=None, clave=None, elegida=False, clic=None, doble=None, menu=None, detalle="", icono=None, W=78, H=114, renglones=2, marcada=None):
+        """marcada: True o False si se están eligiendo varias (con su palomita); None si no."""
         self.W, self.H = px(W), px(H)
         self.renglones = 2 if detalle else renglones
         super().__init__(master, bg=e.fondo_de(master), highlightthickness=0, bd=0, width=self.W + px(16), height=self.H + px(21) + self.renglones * e.F["chico"].metrics("linespace"),
                          cursor="hand2", takefocus=1)
-        self.texto, self.detalle, self.icono, self.elegida, self.clic, self.menu, self.foto, self._sobre, self.mala = texto, detalle, icono, elegida, clic, menu, None, False, False
+        self.texto, self.detalle, self.icono, self.elegida, self.clic, self.menu, self.foto, self._sobre, self.mala, self.marcada = texto, detalle, icono, elegida, clic, menu, None, False, False, marcada
         for ev, v in (("<Enter>", True), ("<Leave>", False)):
             self.bind(ev, lambda ev, v=v: self._encima(v))
         self.bind("<Configure>", lambda ev: self.pintar())
@@ -119,6 +121,10 @@ class Miniatura(tk.Canvas):
         self.elegida = si
         self.pintar()
 
+    def marcar(self, si):
+        self.marcada = self.elegida = si
+        self.pintar()
+
     def pintar(self):
         W, H = self.winfo_width(), self.winfo_height()
         if W < 10:
@@ -140,6 +146,11 @@ class Miniatura(tk.Canvas):
         self.create_text(cx, px(11) + self.H, text=recortar(self.texto, letra, ancho, 1 if self.detalle else self.renglones), font=letra, fill=e.TEXTO, anchor="n", width=ancho, justify="center")
         if self.detalle:
             self.create_text(cx, px(11) + self.H + letra.metrics("linespace"), text=recortar(self.detalle, e.F["chico"], ancho, 1), font=e.F["chico"], fill=e.TEXTO_3, anchor="n")
+        if self.marcada is not None:
+            e.marco(self, px(8), px(8), px(30), px(30), px(5), e.ACENTO if self.marcada else e.ELEVADO, None if self.marcada else e.BORDE_CAMPO, e.fondo_de(self), tag="palomita")
+            self.tag_raise("palomita")
+            if self.marcada:
+                self.create_text(px(19), px(19), text=I["ok"], font=e.F["icono_chico"], fill=e.SOBRE_ACENTO)
         if self.menu and self._sobre:
             e.marco(self, W - px(30), px(8), W - px(8), px(30), px(5), e.ELEVADO, e.BORDE_CAMPO, e.HOVER, tag="mas")
             self.tag_raise("mas")
@@ -398,6 +409,10 @@ class ElegirGeneracion(e.Caja):
         self.al_abrir(ruta, boletas, config)
 
 
+def _estilos(n):
+    return f"{n} estilo{'s' if n != 1 else ''}"
+
+
 # --- estilos por carpetas ----------------------------------------------------------------------------------------
 class Galeria(tk.Frame):
     """Los estilos con su imagen, separados en carpetas, y la papelera."""
@@ -407,6 +422,8 @@ class Galeria(tk.Frame):
         self.p, self.app = pagina, pagina.app
         self.barra = e.Flujo(self, 6)
         self.barra.pack(fill="x")
+        self.varios = None  # los que se van marcando con «Seleccionar varios»; None si no se está en eso
+        self.acciones = e.Flujo(self, 6)
         self.zona = e.Flujo(self, 4)
         self.zona.pack(fill="x", pady=(px(10), 0))
         self.nota = parrafo(self)
@@ -420,24 +437,24 @@ class Galeria(tk.Frame):
         return c if c in (None, "", "*") or c in perfiles.carpetas() else None
 
     def abrir(self, c):
-        self.app.ajustes["carpeta_estilos"] = c
+        self.app.ajustes["carpeta_estilos"], self.varios = c, None
         self.pintar()
 
     def pintar(self):
         for w in (*self.barra.winfo_children(), *self.zona.winfo_children()):
             w.destroy()
         carpetas, actual, todos, borrados = perfiles.carpetas(), self.carpeta, perfiles.listar(), perfiles.papelera()
-        chips = [(None, "Todos", None, len(todos))] * bool(todos or carpetas) + [(c, c, "carpeta", len(perfiles.listar(c))) for c in carpetas]
+        chips = [(None, "Todos", None)] * bool(todos or carpetas) + [(c, c, "carpeta") for c in carpetas]
         if carpetas and perfiles.listar(""):
-            chips.append(("", "Sin carpeta", None, len(perfiles.listar(""))))
-        for c, texto, icono, n in chips:
-            b = Boton(self.barra, f"{texto}  {n}", icono, lambda c=c: self.abrir(c), "elegido" if c == actual else "normal", alto=32)
+            chips.append(("", "Sin carpeta", None))
+        for c, texto, icono in chips:
+            b = Boton(self.barra, texto, icono, lambda c=c: self.abrir(c), "elegido" if c == actual else "normal", alto=32)
             if c:
                 b.bind("<Button-3>", lambda ev, c=c, b=b: self._menu_carpeta(b, c, ev.x_root, ev.y_root))
                 e.globo(b, "Clic derecho: cambiar nombre o eliminar")
         Boton(self.barra, "Nueva carpeta", "carpeta_nueva", self._nueva_carpeta, "sutil", alto=32)
         if borrados or actual == "*":
-            Boton(self.barra, f"Papelera  {len(borrados)}", "quitar", lambda: self.abrir("*"), "elegido" if actual == "*" else "sutil", alto=32)
+            Boton(self.barra, "Papelera", "quitar", lambda: self.abrir("*"), "elegido" if actual == "*" else "sutil", alto=32)
         self.tiles = {}
         if actual == "*":
             self._pintar_papelera(borrados)
@@ -446,11 +463,12 @@ class Galeria(tk.Frame):
             uno = all(e.F["chico_semi"].measure(perfiles.partes(n)[1]) < px(86) for n in nombres)
             for n in nombres:
                 self._tile(n, 1 if uno else 2)
-            if not nombres:
-                Miniatura(self.zona, self.app, "Elegir imagen", clic=self.p.elegir_imagen, icono="agregar")
+            if not nombres and self.varios is None:
+                Miniatura(self.zona, self.app, "Agregar", clic=self.p.agregar_imagenes, icono="agregar")
+        self._pintar_acciones()
         self.nota.pack_forget()
-        aviso = ("Aquí se quedan los estilos que elimine. Un clic en uno lo regresa a su lugar." if actual == "*" else
-                 "Aquí todavía no hay estilos. Elija una imagen, acomódela y use «Guardar como estilo»." if not self.tiles else "")
+        aviso = ("Aquí se quedan los estilos que elimine. Un clic en uno lo regresa a su lugar." if actual == "*" and self.varios is None else "" if actual == "*" else
+                 "Aquí todavía no hay estilos. Agregue las imágenes de sus boletas: puede elegir varias a la vez y cada una queda lista para usar." if not self.tiles else "")
         if aviso:
             self.nota.configure(text=aviso)
             self.nota.pack(fill="x", pady=(px(6), 0))
@@ -462,27 +480,119 @@ class Galeria(tk.Frame):
         p = perfiles.cargar(n)
         carpeta, corto = perfiles.partes(n)
         fecha = lambda r: os.stat(r).st_mtime_ns if r and os.path.exists(r) else 0
+        if self.varios is not None:
+            self.tiles[n] = Miniatura(self.zona, self.app, corto, (lambda W, H: mini_estilo(p, W, H)) if p else None, (n, fecha(archivo), fecha(p and p["fondo"]), e.ESCALA),
+                                      n in self.varios, lambda: self._marcar(n), detalle=carpeta if self.carpeta is None else "", renglones=renglones, marcada=n in self.varios)
+            return
         self.tiles[n] = Miniatura(self.zona, self.app, corto, (lambda W, H: mini_estilo(p, W, H)) if p else None,
                                   (n, fecha(archivo), fecha(p and p["fondo"]), e.ESCALA), n == self.p.d["estilo"],
                                   lambda: self.p.usar_estilo(n), lambda: self.p.editar(), lambda w, x, y: self._menu(w, n, x, y),
                                   carpeta if self.carpeta is None else "", renglones=renglones)
+        self.tiles[n].bind("<Control-ButtonRelease-1>", lambda ev: self.seleccionar(n))
 
     def marcar(self, nombre):
+        if self.varios is not None:
+            self.varios = None
+            return self.pintar()
         for n, t in self.tiles.items():
             t.elegir(n == nombre)
+
+    # --- varios a la vez ---
+    def seleccionar(self, *claves):
+        """Empieza a elegir varios: cada clic marca o desmarca uno."""
+        self.varios = set(claves)
+        self.pintar()
+
+    def _marcar(self, clave):
+        self.varios ^= {clave}
+        self.tiles[clave].marcar(clave in self.varios)
+        self._pintar_acciones()
+
+    def _pintar_acciones(self):
+        for w in self.acciones.winfo_children():
+            w.destroy()
+        self.acciones.pack_forget()
+        if self.varios is None:
+            return
+        n, papelera = len(self.varios), self.carpeta == "*"
+        todos = set(self.tiles)
+        Boton(self.acciones, "Quitar selección" if self.varios == todos else "Elegir todos", "ok", lambda: self.seleccionar(*(todos - self.varios and todos)), alto=32)
+        if papelera:
+            hechos = [Boton(self.acciones, "Regresar a su lugar", "restaurar", lambda: self._regresar(sorted(self.varios)), alto=32),
+                      Boton(self.acciones, "Borrar para siempre", "quitar", lambda: self._borrar(sorted(self.varios)), "peligro", alto=32)]
+        else:
+            hechos = [Boton(self.acciones, "Mover a", "mover", lambda: self._mover_a(hechos[0]), alto=32), Boton(self.acciones, "Eliminar", "quitar", lambda: self.eliminar(*sorted(self.varios)), "peligro", alto=32)]
+        for b in hechos:
+            b.poner(activo=n > 0)
+        Boton(self.acciones, "Listo", "cerrar", lambda: self.abrir(self.app.ajustes.get("carpeta_estilos")), "sutil", alto=32)
+        self.acciones.pack(fill="x", pady=(px(8), 0), before=self.zona)
+        e.luego(self.acciones, 0, self.acciones.acomodar)
+
+    def _mover_a(self, boton):
+        donde = [c for c in ["", *perfiles.carpetas()] if c != self.carpeta]
+        nueva = ("carpeta_nueva", "Nueva carpeta", lambda: e.pedir_texto(self, "Nueva carpeta de estilos", "", lambda t: self.mover(self.varios, perfiles.crear_carpeta(t)), boton="Crear y mover", sugerencia="Por ejemplo: Centro"))
+        e.menu(boton, [("carpeta" if c else "imagen", c or "Sin carpeta", lambda c=c: self.mover(self.varios, c)) for c in donde] + [nueva])
+
+    def mover(self, nombres, carpeta):
+        """Pasa los estilos a otra carpeta. Si ahí ya hay uno con ese nombre queda como "nombre (2)"."""
+        def pasar(viejo, nuevo):
+            nuevo = perfiles.renombrar(viejo, perfiles.libre(nuevo))
+            self.app.renombrado(viejo, nuevo)
+            return nuevo
+        hechos = []
+        try:
+            for n in sorted(nombres):
+                if perfiles.partes(n)[0] != carpeta:
+                    hechos.append((n, pasar(n, perfiles.unir(carpeta, perfiles.partes(n)[1]))))
+        except (ValueError, OSError) as ex:
+            self.app.avisar("No se pudieron mover todos", "error", detalle=perfiles.en_espanol(ex))
+        self.abrir(carpeta)
+        if hechos:
+            self.app.avisar(f"{_estilos(len(hechos))} en «{carpeta or 'Sin carpeta'}»", acciones=[("Deshacer", lambda: ([self._hacer(lambda v=v, a=a: pasar(a, v)) for v, a in hechos], self.pintar()))])
+
+    def _borrar(self, claves):
+        e.confirmar(self, "Borrar para siempre", f"Se borrarán {_estilos(len(claves))} con sus imágenes. Esto no se puede deshacer.", "Borrar para siempre",
+                    lambda: ([perfiles.borrar_definitivo(c) for c in claves], self.abrir("*" if perfiles.papelera() else None)))
+
+    def copiar_acomodo(self, n):
+        """Los demás estilos de la carpeta quedan con las cosas en el mismo lugar que este. Cada uno conserva sus colores."""
+        de, antes = perfiles.cargar(n), {}
+        for m in perfiles.listar(perfiles.partes(n)[0]):
+            p = perfiles.cargar(m)
+            if m == n or not p:
+                continue
+            lay, suyo = completar(de["layout"]), completar(p["layout"])
+            for k in ("numeros", "textos"):
+                lay[k]["color"] = suyo[k]["color"]
+            for k in lay["estilos"]:
+                lay["estilos"][k] = {**lay["estilos"][k], "color": estilo_de(suyo, k)["color"]}
+            antes[m] = p
+            if self._hacer(lambda: perfiles.guardar(m, p["generar"], p["fondo"], lay)) is None:
+                break
+
+        def deshacer():
+            for m, p in antes.items():
+                if perfiles.existe(m):
+                    perfiles.guardar(m, p["generar"], perfiles.cargar(m)["fondo"], p["layout"])
+            self.p.al_mostrar()
+        self.p.al_mostrar()
+        self.app.avisar(f"Mismo acomodo en {_estilos(len(antes))} más", detalle="Cada uno conserva sus colores, su teléfono y sus números", acciones=[("Deshacer", deshacer)])
 
     def _menu(self, w, n, x, y):
         e.menu(w, [("editar", "Editar acomodo", lambda: (self.p.usar_estilo(n), self.p.editar())),
                    ("renombrar", "Nombre, carpeta y día", lambda: self.cambiar(n)),
+                   *([("varita", "Usar su acomodo en toda la carpeta", lambda: self.copiar_acomodo(n))] if len(perfiles.listar(perfiles.partes(n)[0])) > 1 else []),
                    ("copiar", "Duplicar", lambda: self._hacer(lambda: perfiles.duplicar(n))),
+                   ("ok", "Seleccionar varios", lambda: self.seleccionar(n)),
                    ("quitar", "Eliminar", lambda: self.eliminar(n))], x, y)
 
-    def _hacer(self, f):
+    def _hacer(self, f, pintar=True):
         try:
             nombre = f()
         except (ValueError, OSError) as ex:
             return self.app.avisar("No se pudo hacer el cambio", "error", detalle=perfiles.en_espanol(ex))
-        self.pintar()
+        if pintar:
+            self.pintar()
         return nombre
 
     def cambiar(self, n):
@@ -498,18 +608,27 @@ class Galeria(tk.Frame):
             self.pintar()
         FichaEstilo(self.app, "Nombre, carpeta y día", n, p["dia"], p["fondo"], lambda W, H: mini_estilo(p, W, H), guardar, propio=n)
 
-    def eliminar(self, n):
-        clave = self._hacer(lambda: perfiles.eliminar(n))
-        if not clave:
-            return
-        if self.p.d["estilo"] == n:
-            self.p.soltar_estilo()
-        self.app.avisar(f"«{perfiles.partes(n)[1]}» está en la papelera", acciones=[("Deshacer", lambda: self._regresar([clave]))])
+    def eliminar(self, *nombres):
+        self.varios = None
+        claves = []
+        try:
+            for n in nombres:
+                claves.append(perfiles.eliminar(n))
+                if self.p.d["estilo"] == n:
+                    self.p.soltar_estilo()
+        except (ValueError, OSError) as ex:
+            self.app.avisar("No se pudo eliminar", "error", detalle=perfiles.en_espanol(ex))
+        self.pintar()
+        if claves:
+            que = f"«{perfiles.partes(nombres[0])[1]}» está" if len(claves) == 1 else f"{_estilos(len(claves))} están"
+            self.app.avisar(f"{que} en la papelera", acciones=[("Deshacer", lambda: self._regresar(claves))])
 
     def _regresar(self, claves):
-        nombres = [self._hacer(lambda c=c: perfiles.restaurar(c)) for c in claves]
-        if len(nombres) == 1 and nombres[0]:
-            self.abrir(perfiles.partes(nombres[0])[0] or None)
+        self.varios = None
+        nombres = [n for c in claves if (n := self._hacer(lambda: perfiles.restaurar(c), pintar=False))]
+        donde = {perfiles.partes(n)[0] for n in nombres}
+        self.abrir((donde.pop() or None) if len(donde) == 1 else None)
+        if len(nombres) == 1:
             self.p.usar_estilo(nombres[0])
 
     def _nueva_carpeta(self):
@@ -534,11 +653,15 @@ class Galeria(tk.Frame):
 
     def _pintar_papelera(self, borrados):
         for b in borrados:
+            if self.varios is not None:
+                self.tiles[b["clave"]] = Miniatura(self.zona, self.app, perfiles.partes(b["nombre"])[1], (lambda W, H, b=b: mini_estilo(b, W, H)) if "layout" in b else None, ("papelera", b["clave"], e.ESCALA),
+                                                   b["clave"] in self.varios, lambda c=b["clave"]: self._marcar(c), detalle=b["borrado"][:10], marcada=b["clave"] in self.varios)
+                continue
             Miniatura(self.zona, self.app, perfiles.partes(b["nombre"])[1], (lambda W, H, b=b: mini_estilo(b, W, H)) if "layout" in b else None, ("papelera", b["clave"], e.ESCALA),
                       clic=lambda c=b["clave"]: self._regresar([c]), detalle=b["borrado"][:10],
                       menu=lambda w, x, y, c=b["clave"]: e.menu(w, [("restaurar", "Regresar a su lugar", lambda: self._regresar([c])),
                                                                   ("quitar", "Borrar para siempre", lambda: (perfiles.borrar_definitivo(c), self.pintar()))], x, y))
-        if borrados:
+        if borrados and self.varios is None:
             Miniatura(self.zona, self.app, "Vaciar papelera", icono="quitar", clic=lambda: e.confirmar(
                 self, "Vaciar la papelera", f"Se van a borrar para siempre {len(borrados)} estilos con sus imágenes. Esto no se puede deshacer.", "Vaciar papelera",
                 lambda: ([perfiles.borrar_definitivo(b["clave"]) for b in borrados], self.abrir(None))))
@@ -622,11 +745,13 @@ class FichaEstilo(e.Dialogo):
 
 
 class ElegirImagen(e.Dialogo):
-    """Los fondos de boleta por carpetas, sin salir del programa. elegir(ruta)."""
+    """Los fondos de boleta por carpetas, sin salir del programa. elegir(ruta).
+    destino: con una carpeta de estilos ("" es sin carpeta) se eligen todas las que se quieran, y es elegir(rutas, carpeta, avance)."""
 
-    def __init__(self, app, elegir, actual=""):
-        super().__init__(app, "Elegir imagen de la boleta", ancho=1000, alto=720)
-        self.app, self.elegir, self.actual = app, elegir, actual
+    def __init__(self, app, elegir, actual="", destino=None):
+        varias = destino is not None
+        super().__init__(app, "Agregar imágenes" if varias else "Elegir imagen de la boleta", "Marque todas las que quiera, también de varias carpetas. Cada una queda como un estilo listo para usar." if varias else None, ancho=1000, alto=720)
+        self.app, self.elegir, self.actual, self.destino, self.marcadas, self.tiles = app, elegir, actual, destino, [], {}
         self.raiz = app.fondos()
         self.por_carpeta = {}
         for i, (d, dentro, archivos) in enumerate(os.walk(self.raiz)):
@@ -641,8 +766,15 @@ class ElegirImagen(e.Dialogo):
         self.zona.pack(fill="both", expand=True)
         self.flujo = e.Flujo(self.zona.interior, 6)
         self.flujo.pack(fill="x")
-        Boton(self.pie, "Buscar en la computadora", "carpeta", self.buscar, "primario", alto=36).pack(side="right")
-        Boton(self.pie, "Abrir la carpeta de fondos", "abrir", lambda: os.startfile(self.raiz) if self.raiz.is_dir() else None, "sutil", alto=36).pack(side="left")
+        if varias:
+            self.agregar = Boton(self.pie, "Agregar", "agregar", lambda: self._agregar(self.marcadas), "primario", alto=36)
+            self.agregar.pack(side="right", padx=(px(12), 0))
+            Selector(self.pie, [(c, c or "Sin carpeta") for c in ["", *perfiles.carpetas()]], destino, lambda c: setattr(self, "destino", c), ancho=16, icono="carpeta").pack(side="right")
+            etiqueta(self.pie, "Guardar en", "texto", e.TEXTO_2).pack(side="right", padx=(0, px(8)))
+        Boton(self.pie, "Buscar en la computadora", "carpeta", self.buscar, "normal" if varias else "primario", alto=36).pack(side="left" if varias else "right")
+        if not varias:
+            Boton(self.pie, "Abrir la carpeta de fondos", "abrir", lambda: os.startfile(self.raiz) if self.raiz.is_dir() else None, "sutil", alto=36).pack(side="left")
+        self._contar()
         c = app.ajustes.get("fondos_vistos")
         self.abrir(c if c in self.por_carpeta else next(iter(self.por_carpeta), None))
 
@@ -651,12 +783,15 @@ class ElegirImagen(e.Dialogo):
         for w in (*self.barra.winfo_children(), *self.flujo.winfo_children()):
             w.destroy()
         for k, v in self.por_carpeta.items():
-            Boton(self.barra, f"{k}  {len(v)}", "carpeta", lambda k=k: self.abrir(k), "elegido" if k == c else "normal", alto=32)
-        fotos = self.por_carpeta.get(c, [])
+            Boton(self.barra, k, "carpeta", lambda k=k: self.abrir(k), "elegido" if k == c else "normal", alto=32)
+        fotos, self.tiles = self.por_carpeta.get(c, []), {}
+        if self.destino is not None and fotos:
+            Boton(self.barra, "Elegir todas", "ok", lambda: self._todas(fotos[:MUCHAS]), "sutil", alto=32)
         uno = all(e.F["chico_semi"].measure(r.stem) < px(124) for r in fotos)
         for r in fotos[:MUCHAS]:
-            Miniatura(self.flujo, self.app, r.stem, lambda W, H, r=r: mini_imagen(r, W, H), (str(r), r.stat().st_mtime_ns, e.ESCALA, "grande"),
-                      str(r) == str(self.actual), lambda r=r: self.tomar(r), W=118, H=170, renglones=1 if uno else 2)
+            si = r in self.marcadas if self.destino is not None else None
+            self.tiles[r] = Miniatura(self.flujo, self.app, r.stem, lambda W, H, r=r: mini_imagen(r, W, H), (str(r), r.stat().st_mtime_ns, e.ESCALA, "grande"),
+                                      str(r) == str(self.actual) if si is None else si, lambda r=r: self.tomar(r), W=118, H=170, renglones=1 if uno else 2, marcada=si)
         if len(fotos) > MUCHAS:
             etiqueta(self.flujo, f"Hay {len(fotos) - MUCHAS} más.\nUse «Buscar en la\ncomputadora»", "chico", e.TEXTO_2)
         if not self.por_carpeta:
@@ -665,11 +800,41 @@ class ElegirImagen(e.Dialogo):
         e.luego(self.flujo, 0, self.flujo.acomodar)
 
     def tomar(self, ruta):
+        if self.destino is None:
+            self.cerrar()
+            return self.elegir(str(ruta))
+        (self.marcadas.remove if ruta in self.marcadas else self.marcadas.append)(ruta)
+        self.tiles[ruta].marcar(ruta in self.marcadas)
+        self._contar()
+
+    def _todas(self, fotos):
+        """Marca toda la carpeta o, si ya lo estaba, la desmarca."""
+        faltan = [r for r in fotos if r not in self.marcadas]
+        for r in faltan or fotos:
+            self.tomar(r)
+
+    def _contar(self):
+        n = len(self.marcadas)
+        if self.destino is not None:
+            self.agregar.poner(f"Agregar {n} imágenes" if n > 1 else "Agregar", activo=n > 0)
+
+    def _agregar(self, rutas):
+        def avance(i):
+            self.agregar.poner(f"Agregando {i} de {len(rutas)}", activo=False)
+            self.update_idletasks()
+        hechos = self.elegir(rutas, self.destino, avance)
         self.cerrar()
-        self.elegir(str(ruta))
+        hechos()
 
     def buscar(self):
-        ruta = filedialog.askopenfilename(parent=self, title="Imagen de la boleta", initialdir=self.app.carpeta("imagen", self.raiz), filetypes=TIPOS)
+        donde = self.app.carpeta("imagen", self.raiz)
+        if self.destino is not None:
+            rutas = filedialog.askopenfilenames(parent=self, title="Imágenes de las boletas (con Ctrl se eligen varias)", initialdir=donde, filetypes=TIPOS)
+            if rutas:
+                self.app.poner_carpeta("imagen", Path(rutas[0]).parent)
+                self._agregar(self.marcadas + [Path(r) for r in rutas])
+            return
+        ruta = filedialog.askopenfilename(parent=self, title="Imagen de la boleta", initialdir=donde, filetypes=TIPOS)
         if ruta:
             self.app.poner_carpeta("imagen", Path(ruta).parent)
             self.tomar(ruta)
@@ -690,7 +855,8 @@ class PaginaBoletas(tk.Frame):
             self._origen(p)
         t, c, extra = tarjeta(p, "Estilo", "imagen")
         t.pack(fill="x", pady=(0, px(12)))
-        Boton(extra, "Usar otra imagen", "agregar", self.elegir_imagen, "sutil", "Una imagen que todavía no es un estilo", alto=30).pack()
+        Boton(extra, "Agregar imágenes", "agregar", self.agregar_imagenes, "sutil", "Elegir una o varias imágenes: cada una queda como un estilo", alto=30).pack(side="right")
+        Boton(extra, "Seleccionar varios", "ok", lambda: self.galeria.seleccionar(), "sutil", "Para mover o eliminar varios estilos juntos (también con Ctrl + clic)", alto=30).pack(side="right")
         self.galeria = Galeria(c, self)
         self.galeria.pack(fill="x")
         self.rejilla = bloque(p)
@@ -1035,6 +1201,60 @@ class PaginaBoletas(tk.Frame):
         self.por_hoja.poner(d["por_hoja"])
         if self.modo == "generar":
             self._otro_numero()
+
+    def agregar_imagenes(self):
+        c = self.galeria.carpeta
+        ElegirImagen(self.app, self._agregar, destino="" if c in (None, "*") else c)
+
+    def _agregar(self, rutas, carpeta, avance):
+        """Cada imagen queda como un estilo de la carpeta, ya acomodada y con los datos de los que hay ahí (o los que están puestos).
+        Devuelve lo que falta hacer cuando se cierre el panel."""
+        ya = [p for n in perfiles.listar(carpeta) if (p := perfiles.cargar(n))]
+        generar = ya[0]["generar"] if ya else a_estilo(self.app.forma("generar"))
+        boleta = muestra({**VACIO, **de_estilo(generar), "fecha": "01/01/2027"})
+        juntas = [r for d in dict.fromkeys(Path(r).parent for r in rutas) for r in sorted(d.iterdir()) if r.suffix.lower() in FORMATOS and ruta_layout(r).exists()]
+        otros = [p for n in perfiles.listar() if perfiles.partes(n)[0] != carpeta and (p := perfiles.cargar(n))]
+        conocidos = []
+        for r in juntas[:20]:
+            try:
+                conocidos.append((r, cargar_layout(r)))
+            except (ValueError, OSError, TypeError, AttributeError):
+                pass  # un .json que no es un acomodo
+        conocidos += [(p["fondo"], completar(p["layout"])) for p in (ya + otros)[:20]]
+        base = ya[0]["layout"] if ya else self.app.ajustes.get("ultimo_layout")
+        hechos, dudosos, malas, error = [], [], [], ""
+        for i, (ruta, corto) in enumerate(zip(rutas, acomodo.nombrar(rutas, carpeta)), 1):
+            avance(i)
+            try:
+                lay, seguro = acomodo.acomodar_imagen(ruta, boleta, conocidos, base)
+                n = perfiles.guardar(perfiles.libre(perfiles.unir(carpeta, corto)), generar, ruta, lay)
+                hechos.append(n)
+                if seguro:
+                    conocidos.insert(0, (ruta, lay))
+                else:
+                    dudosos.append(corto)
+            except (ValueError, OSError) as ex:
+                malas.append(Path(ruta).name)
+                error = perfiles.en_espanol(ex)
+
+        def deshacer():
+            for n in hechos:
+                if perfiles.existe(n):
+                    perfiles.borrar_definitivo(perfiles.eliminar(n))  # son copias: las imágenes de donde salieron siguen ahí
+                if self.d["estilo"] == n:
+                    self.soltar_estilo()
+            self.galeria.pintar()
+
+        def terminar():
+            if hechos:
+                self.galeria.abrir(carpeta or None)
+                self.usar_estilo(next(n for n in perfiles.listar(carpeta) if n in hechos))
+            revisar = f"Revise con «Acomodar»: {', '.join(dudosos)}" if dudosos else "Ya están acomodados y listos para usar"
+            if malas:
+                self.app.avisar(f"No se pudo agregar {', '.join(malas)}", "error", [("Deshacer", deshacer)] if hechos else (), detalle=error + (f". Sí se agregaron {_estilos(len(hechos))}" if hechos else ""))
+            else:
+                self.app.avisar(f"{_estilos(len(hechos))} en «{carpeta or 'Sin carpeta'}»", "aviso" if dudosos else "ok", [("Deshacer", deshacer)], detalle=revisar, segundos=12)
+        return terminar
 
     def elegir_imagen(self):
         ElegirImagen(self.app, self.usar_imagen, self.d["fondo"])

@@ -23,7 +23,7 @@ from impresion import completar
 
 ELEGIDO = {}  # lo que "contestan" las ventanas de Windows para elegir archivos
 for modulo in (pagina, paginas):
-    modulo.filedialog = SimpleNamespace(**{f: lambda f=f, **kw: ELEGIDO.pop(f) for f in ("askopenfilename", "askdirectory", "asksaveasfilename")})
+    modulo.filedialog = SimpleNamespace(**{f: lambda f=f, **kw: ELEGIDO.pop(f) for f in ("askopenfilename", "askopenfilenames", "askdirectory", "asksaveasfilename")})
 tk.Misc.focus_force = tk.Misc.focus_set  # no le quita el teclado a quien esté usando la computadora
 e.Flotante._sin_foco = lambda self: None
 ABIERTOS = []
@@ -313,7 +313,7 @@ def test_estilos_carpetas_papelera():
     esperar(v)
     clic(g.tiles["Centro/JUEVES grande"], boton=3)
     lista = e.Flotante.abierta
-    assert [o[1] for o in lista.ops] == ["Editar acomodo", "Nombre, carpeta y día", "Duplicar", "Eliminar"]
+    assert [o[1] for o in lista.ops] == ["Editar acomodo", "Nombre, carpeta y día", "Duplicar", "Seleccionar varios", "Eliminar"]
     lista._tomar(2)
     assert perfiles.listar("Centro") == ["Centro/JUEVES grande", "Centro/JUEVES grande (2)"]
     # eliminar la carpeta completa, verla en la papelera y regresar uno
@@ -330,6 +330,126 @@ def test_estilos_carpetas_papelera():
     clic(next(m for m in todos(g.zona, pagina.Miniatura) if m.texto == "Vaciar papelera"))
     clic(boton(e.Dialogo.abiertos[-1], "Vaciar papelera"))
     assert perfiles.papelera() == [] and g.carpeta is None
+    cerrar(v)
+
+
+def test_agregar_varias_imagenes():
+    v = abrir()
+    p = v.paginas["generar"]
+    g, fondos = p.galeria, v.base / "fondos"
+    colores = {"Eco_01_Lunes_Azul": "#0A2A8C", "Eco_02_Martes_Rojo": "#8C1A0A", "Eco_03_Miercoles_Verde": "#0A6C2A", "Eco_04_Especial": "#5A0A8C"}
+    for n, color in colores.items():
+        plantilla(fondos / "eco" / f"{n}.png", color)
+    # una de ellas ya se había acomodado: las demás tienen los recuadros en el mismo lugar y toman su acomodo
+    lay = completar({"cajas": [[7, 14, 34, 45], [66, 14, 93, 45], [7, 63, 34, 97], [66, 63, 93, 97]], "campos": {"telefono": [51, 11], "fecha": None, "codigo": None},
+                     "numeros": {"fuente": "Georgia", "tamano": 7.7, "color": "#8C1A0A", "negrita": True}})
+    (fondos / "eco" / "Eco_02_Martes_Rojo.json").write_text(json.dumps(lay), encoding="utf-8")
+    perfiles.crear_carpeta("Centro")
+    g.abrir("Centro")
+    esperar(v)
+    assert not any(any(ch.isdigit() for ch in b.texto) for b in todos(g.barra, e.Boton))  # sin números en las carpetas
+    clic(next(m for m in todos(g.zona, pagina.Miniatura) if m.texto == "Agregar"))
+    d = e.Dialogo.abiertos[-1]
+    esperar(v)
+    assert not d.agregar.activo and d.destino == "Centro"
+    clic(boton(d, "eco"))
+    esperar(v)
+    clic(boton(d, "Elegir todas"))
+    assert len(d.marcadas) == 4 and d.agregar.texto == "Agregar 4 imágenes"
+    clic(d.tiles[fondos / "eco" / "Eco_04_Especial.png"])
+    clic(boton(d, "semana"))
+    clic(boton(d, "eco"))  # al cambiar de carpeta no se pierde lo marcado
+    esperar(v)
+    assert len(d.marcadas) == 3 and [m.marcada for m in d.tiles.values()] == [True, True, True, False]
+    clic(d.agregar)
+    nombres = ["Centro/LUNES", "Centro/MARTES", "Centro/MIÉRCOLES"]
+    assert not e.Dialogo.abiertos and perfiles.listar("Centro") == nombres == list(g.tiles) and p.d["estilo"] == nombres[0] and "3 estilos en «Centro»" in aviso(v)
+    for n in nombres:
+        s = perfiles.cargar(n)
+        assert s["layout"]["cajas"] == lay["cajas"] and s["layout"]["numeros"]["fuente"] == "Georgia" and Path(s["fondo"]).parent == perfiles.IMAGENES / "Centro"
+    tinta = [perfiles.cargar(n)["layout"]["numeros"]["color"] for n in nombres]
+    assert tinta[1] == "#8C1A0A" and len(set(tinta)) == 3 and int(tinta[0][5:], 16) > int(tinta[0][1:3], 16)  # cada una con su color
+    clic(boton(e.Aviso.actual, "Deshacer"))
+    assert perfiles.listar("Centro") == [] and perfiles.papelera() == [] and p.d["estilo"] == "" and len(list((fondos / "eco").glob("*.png"))) == 4
+    # desde la computadora, con una dañada y a otra carpeta
+    mala = v.base / "mala.png"
+    mala.write_bytes(b"no soy una imagen")
+    g.abrir(None)
+    clic(boton(p, "Agregar imágenes"))
+    d = e.Dialogo.abiertos[-1]
+    esperar(v)
+    assert d.destino == ""
+    todos(d.pie, e.Selector)[0]._elegir("Centro")
+    ELEGIDO["askopenfilenames"] = (str(fondos / "eco" / "Eco_04_Especial.png"), str(mala))
+    clic(boton(d, "Buscar en la computadora"))
+    assert perfiles.listar("Centro") == ["Centro/Eco 04 Especial"] and "mala.png" in aviso(v) and v.carpeta("imagen") == fondos / "eco"
+    # sin una hermana conocida busca los recuadros
+    raro = plantilla(v.base / "otras" / "Raro.png", "#444400", 700, 840)
+    p._agregar([Path(raro)], "", lambda i: None)()
+    assert abs(perfiles.cargar("Raro")["layout"]["cajas"][0][0] - 6) < 2.5
+    cerrar(v)
+
+
+def test_varios_estilos_a_la_vez():
+    v = abrir()
+    p = v.paginas["generar"]
+    g = p.galeria
+    perfiles.crear_carpeta("Centro")
+    clic(g.tiles["MARTES"])
+    clic(boton(p, "Seleccionar varios"))
+    esperar(v)
+    assert not boton(g, "Eliminar").activo and p.d["estilo"] == "MARTES"
+    clic(g.tiles["LUNES"])
+    clic(g.tiles["MARTES"])
+    clic(g.tiles["VIERNES"])
+    clic(g.tiles["VIERNES"])
+    assert g.varios == {"LUNES", "MARTES"} and p.d["estilo"] == "MARTES"
+    esperar(v)
+    clic(boton(g, "Mover a"))
+    assert [o[1] for o in e.Flotante.abierta.ops] == ["Sin carpeta", "Centro", "Nueva carpeta"]
+    e.Flotante.abierta._tomar(1)
+    assert perfiles.listar("Centro") == ["Centro/LUNES", "Centro/MARTES"] and g.carpeta == "Centro" and p.d["estilo"] == "Centro/MARTES" and g.varios is None
+    clic(boton(e.Aviso.actual, "Deshacer"))
+    assert perfiles.listar("") == ["LUNES", "MARTES", "VIERNES"] and p.d["estilo"] == "MARTES"
+    # moverlos a una carpeta nueva y eliminarlos juntos
+    g.abrir(None)
+    g.seleccionar()
+    esperar(v)
+    clic(boton(g, "Elegir todos"))
+    esperar(v)
+    clic(boton(g, "Mover a"))
+    e.Flotante.abierta._tomar(2)
+    esperar(v)
+    d = e.Dialogo.abiertos[-1]
+    assert str(v.tk.call("focus", "-lastfor", v)) == str(todos(d, e.Campo)[0].ent)  # se puede escribir luego luego
+    escribir(todos(d, e.Campo)[0], "Norte")
+    assert len(perfiles.listar("Norte")) == 3 and g.carpeta == "Norte"
+    # el mismo acomodo para toda la carpeta, cada uno con su color
+    s = perfiles.cargar("Norte/LUNES")
+    s["layout"]["campos"]["telefono"], s["layout"]["numeros"]["color"] = [40, 12], "#112233"
+    perfiles.guardar("Norte/LUNES", s["generar"], s["fondo"], s["layout"])
+    g.copiar_acomodo("Norte/LUNES")
+    m = perfiles.cargar("Norte/MARTES")
+    assert m["layout"]["campos"]["telefono"] == [40, 12] and m["layout"]["numeros"]["color"] == "#000000" and m["generar"]["telefono"] == "8710000001"
+    clic(boton(e.Aviso.actual, "Deshacer"))
+    assert perfiles.cargar("Norte/MARTES")["layout"]["campos"]["telefono"] == [50, 11]
+    esperar(v)
+    g.tiles["Norte/VIERNES"].event_generate("<Control-ButtonRelease-1>", x=20, y=20)
+    v.update()
+    assert g.varios == {"Norte/VIERNES"}
+    clic(g.tiles["Norte/MARTES"])
+    esperar(v)
+    clic(boton(g, "Eliminar"))
+    assert perfiles.listar() == ["Norte/LUNES"] and len(perfiles.papelera()) == 2 and p.d["estilo"] == "" and "2 estilos están en la papelera" in aviso(v)
+    # regresarlos juntos desde la papelera
+    clic(boton(g, "Papelera"))
+    esperar(v)
+    clic(boton(p, "Seleccionar varios"))
+    esperar(v)
+    clic(boton(g, "Elegir todos"))
+    esperar(v)
+    clic(boton(g, "Regresar a su lugar"))
+    assert perfiles.papelera() == [] and len(perfiles.listar("Norte")) == 3 and g.carpeta == "Norte"
     cerrar(v)
 
 
@@ -505,7 +625,7 @@ def test_hoja():
 def test_guardar_como_estilo_e_imagenes():
     v = abrir()
     p = v.paginas["generar"]
-    clic(boton(p, "Usar otra imagen"))
+    clic(boton(p, "Cambiar imagen"))
     esperar(v)
     d = e.Dialogo.abiertos[-1]
     clic(next(m for m in todos(d, pagina.Miniatura) if m.texto == "MARTES"))

@@ -11,7 +11,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageDraw, ImageGrab, ImageTk
 
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 
 # --- colores: una rampa de grises y un acento ----------------------------------------------------------
 TEMAS = {
@@ -198,8 +198,8 @@ def etiqueta(master, texto="", letra="texto", color=None, **kw):
 
 
 def parrafo(master, texto="", letra="chico", color=None, **kw):
-    """Texto que se parte en renglones según el ancho que tenga."""
-    lb = etiqueta(master, texto, letra, color or TEXTO_3, justify="left", anchor="w", **kw)
+    """Texto que se parte en renglones según el ancho que le den (fill="x"). No pide ancho: si no, empuja a la página y nunca acaba de acomodarse."""
+    lb = etiqueta(master, texto, letra, color or TEXTO_3, justify="left", anchor="w", **{"width": 1, **kw})
     lb.bind("<Configure>", lambda ev: ev.width > 60 and abs(int(str(lb["wraplength"])) - ev.width) > 2 and lb.configure(wraplength=ev.width))
     return lb
 
@@ -1114,7 +1114,7 @@ class Dialogo(tk.Frame):
                 w = getattr(w, "master", None)
             if w is None:
                 primero = self.caja.tk_focusNext()
-                if primero:
+                if primero and str(primero).startswith(f"{self}."):  # recién abierto todavía da uno de atrás
                     primero.focus_set()
 
     def boton(self, texto, comando, tipo="normal", icono=None):

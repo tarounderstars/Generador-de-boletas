@@ -69,11 +69,11 @@ class Mapa:
             if not any(junto(r, x) for x in distintos):
                 distintos.append(r)
         # los recuadros de números son del mismo color; un hueco entre ellos puede medir igual, pero es de otro
-        def parecidos(r):
-            c = self._relleno(r)
-            return [x for x in distintos if max(abs(i - j) for i, j in zip(c, self._relleno(x))) < 14]
+        def parecidos(tope):
+            tonos = [self._relleno(r) for r in distintos]
+            return [[x for x, t in zip(distintos, tonos) if max(abs(i - j) for i, j in zip(c, t)) < tope] for c in tonos]
         sirven = lambda grupos: [g[:n] for g in grupos if len(g) >= n and area(g[n - 1]) >= .5 * area(g[0])]
-        grupos = sirven(map(parecidos, distintos)) or sirven([distintos])
+        grupos = sirven(parecidos(5)) or sirven(parecidos(14)) or sirven([distintos])  # el fondo puede ser casi blanco
         if not grupos:
             return []
         elegidos = max(grupos, key=lambda g: sum(map(area, g)))
@@ -106,9 +106,17 @@ class Mapa:
         cx, cy = min(self.W - 1, max(0, round(x * self.W / 100))), min(self.H - 1, max(0, round(y * self.H / 100)))
         return "#%02X%02X%02X" % self.im.getpixel((cx, cy))
 
-    def colores(self, n=4):
+    def tinta(self, r):
+        """El tono oscuro del diseño alrededor de un recuadro, para sus números. Negro si ahí no hay color."""
+        x0, y0, x1, y1 = (round(v * t / 100) for v, t in zip(r, (self.W, self.H) * 2))
+        dx, dy = round((x1 - x0) * .12), round((y1 - y0) * .12)
+        im = self.im.copy()
+        im.paste("white", (x0 + dx, y0 + dy, x1 - dx, y1 - dy))
+        return next(iter(self.colores(1, im.crop((max(0, x0 - dx), max(0, y0 - dy), min(self.W, x1 + dx), min(self.H, y1 + dy))))), "#000000")
+
+    def colores(self, n=4, im=None):
         """Los colores principales del diseño, cada uno con su tono oscuro, que es el que se lee bien en números y textos."""
-        chica = self.im.resize((80, 110), Image.BOX).quantize(64).convert("RGB")
+        chica = (im or self.im).resize((80, 110), Image.BOX).quantize(64).convert("RGB")
         grupos = []  # [tono, peso total, (peso, color más representativo)]
         for cuantos, (r, g, b) in chica.getcolors(80 * 110):
             h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)

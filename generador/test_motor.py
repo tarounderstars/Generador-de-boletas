@@ -163,7 +163,7 @@ def test_acomodar_solo_no_usa_los_huecos():
     from PIL import Image, ImageDraw
     from recuadros import Mapa
     cajas = [[5, 15, 35, 47], [65, 15, 95, 47], [5, 61, 35, 92], [65, 61, 95, 92]]
-    for claro in ("#E4ECFA", "#F8E6E2", "#1F4FA8"):
+    for claro in ("#E4ECFA", "#F8E6E2", "#1F4FA8", "#F6F3FC"):
         ruta, im = _fondo(), Image.new("RGB", (1000, 1400), claro)
         d = ImageDraw.Draw(im)
         for x0, y0, x1, y1 in cajas:

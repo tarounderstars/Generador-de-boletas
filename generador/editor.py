@@ -14,12 +14,11 @@ from PIL import ImageTk
 import dibujo
 import estilo as e
 import perfiles
+from acomodo import NOMBRES, Acomodo
 from estilo import Boton, Campo, Contador, Deslizador, I, Interruptor, Segmentos, Selector, bloque, etiqueta, parrafo, px, renglon
 from imagen import abrir
-from impresion import CAMPOS, PAPELES, cargar_layout, completar, con_cuadros, estilo_de, guardar_layout, plan_hoja, ruta_layout
-from recuadros import Mapa, repartir
+from impresion import CAMPOS, PAPELES, cargar_layout, completar, con_cuadros, guardar_layout, plan_hoja, ruta_layout
 
-NOMBRES = {"codigo": "Número de serie", "fecha": "Fecha", "telefono": "Teléfono", "rifa": "Nombre de la rifa", "caducidad": "Caducidad"}
 DE_PUNTOS = {"Modern", "Roman", "Script", "System", "Terminal", "Fixedsys", "Courier", "MS Serif", "MS Sans Serif", "Small Fonts"}  # no se imprimen
 ASAS = {"nw": (0, 0), "n": (.5, 0), "ne": (1, 0), "e": (1, .5), "se": (1, 1), "s": (.5, 1), "sw": (0, 1), "w": (0, .5)}
 CURSOR = {"nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw", "n": "sb_v_double_arrow", "s": "sb_v_double_arrow",
@@ -144,11 +143,11 @@ class Elementos(tk.Canvas):
                 self.create_text(W - px(20), m, text=I["ojo" if visible else "oculto"], font=e.F["icono"], fill=e.TEXTO_2 if visible else e.TEXTO_3)
 
 
-class Editor(tk.Frame):
+class Editor(Acomodo, tk.Frame):
     def __init__(self, app, pagina, vista="boleta", estado=None):
         """pagina: la de donde se abrió; al terminar recibe el acomodo en pagina.terminar_edicion().
         estado: para volver a abrir con lo que se tenía sin guardar."""
-        super().__init__(app, bg=e.FONDO)
+        tk.Frame.__init__(self, app, bg=e.FONDO)
         self.app, self.pagina, self.vista, self.sel = app, pagina, vista, None
         self.lay, self.fondo, self.por_hoja, self.boleta = copy.deepcopy(pagina.acomodo()), pagina.d["fondo"], pagina.d["por_hoja"], pagina._para_vista()[0]
         self._hechos, self._deshechos, self._clave, self._cuando = [], [], None, 0
@@ -286,43 +285,6 @@ class Editor(tk.Frame):
             return self.lay["libres"][sel[1]].get("texto", "").strip() or "Texto vacío"
         return "Código QR" if sel[0] == "qr" else NOMBRES[sel[1]]
 
-    def _letra(self, sel):
-        """Letra, tamaño y color de un elemento."""
-        return (self.lay["numeros"] if sel[0] == "caja" else estilo_de(self.lay, sel[1]) if sel[0] == "campo"
-                else {**self.lay["textos"], **self.lay["libres"][sel[1]]} if sel[0] == "libre" else self.lay["qr"])
-
-    def _texto(self, sel):
-        return (self.boleta.get(sel[1]) or NOMBRES[sel[1]]) if sel[0] == "campo" else self.lay["libres"][sel[1]].get("texto") or "Escriba el texto"
-
-    def rect(self, sel):
-        """El lugar de un elemento en % de la boleta: [x0, y0, x1, y1]."""
-        tipo, k = sel
-        if tipo == "caja":
-            return list(self.lay["cajas"][k])
-        r = self.W / self.H
-        if tipo == "qr":
-            q = self.lay["qr"]
-            return [q["x"], q["y"], q["x"] + q["tamano"], q["y"] + q["tamano"] * r]
-        x, y = self.lay["campos"][k] if tipo == "campo" else (self.lay["libres"][k]["x"], self.lay["libres"][k]["y"])
-        w, h = dibujo.medida(self._letra(sel), self._texto(sel), 100)
-        return [x - w / 2, y - h * r, x + w / 2, y]
-
-    def _en(self, sel, x0, y0, x1=None, y1=None):
-        """Pone un elemento con su esquina de arriba a la izquierda en x0, y0 (y su otra esquina en x1, y1 si es un cuadro)."""
-        tipo, k = sel
-        a = self.rect(sel)
-        if tipo == "caja":
-            x1, y1 = x0 + a[2] - a[0] if x1 is None else x1, y0 + a[3] - a[1] if y1 is None else y1
-            self.lay["cajas"][k] = [round(v, 2) for v in (x0, y0, x1, y1)]
-        elif tipo == "qr":
-            self.lay["qr"].update(x=round(x0, 2), y=round(y0, 2))
-        else:
-            punto = [round(x0 + (a[2] - a[0]) / 2, 2), round(y0 + a[3] - a[1], 2)]
-            if tipo == "campo":
-                self.lay["campos"][k] = punto
-            else:
-                self.lay["libres"][k].update(x=punto[0], y=punto[1])
-
     def _todos(self):
         """Los que se ven, del que está más arriba al que está más abajo."""
         l = self.lay
@@ -389,48 +351,16 @@ class Editor(tk.Frame):
         self.refrescar()
 
     # --- acomodar solo ---
-    @property
-    def mapa(self):
-        if not self._mapa:
-            self._mapa = Mapa(self.fondo)
-        return self._mapa
-
     def colores(self):
         try:
             return self.mapa.colores()
         except (ValueError, OSError):
             return []
 
-    def _al_recuadro(self, sel, recuadro=None, tam=None):
-        """Centra un elemento en el recuadro de la imagen donde está. False si ahí no hay uno."""
-        r = self.rect(sel)
-        cx, cy, letra, prop = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, self._letra(sel), self.W / self.H
-        if sel[0] == "caja":
-            s = recuadro or self.mapa.recuadro(cx, cy)
-            if not s:
-                return False
-            self.lay["cajas"][sel[1]], _ = repartir(s, len(self.boleta["grupos"][sel[1]]), tam or letra["tamano"], prop)
-            return True
-        s = self.mapa.recuadro(cx, cy, letra["tamano"] * .7 * prop if sel[0] != "qr" else 6)
-        alto = r[3] - r[1]
-        if not s or s[3] - s[1] > 5 * alto:
-            return False  # está en un espacio muy grande: su lugar es a gusto
-        if sel[0] != "qr" and r[2] - r[0] > .92 * (s[2] - s[0]):  # queda apretado: se achica
-            self._objeto(sel)["tamano"] = round(letra["tamano"] * .9 * (s[2] - s[0]) / (r[2] - r[0]), 1)
-            r = self.rect(sel)
-        self._en(sel, (s[0] + s[2] - (r[2] - r[0])) / 2, (s[1] + s[3] - (r[3] - r[1])) / 2)
-        return True
-
     def acomodar_solo(self):
         """Busca los recuadros de la imagen y centra ahí los números, el teléfono, la fecha..."""
         self.recordar()
-        cajas = self.lay["cajas"]
-        encontrados = self.mapa.recuadros(len(cajas)) if len(cajas) > 1 else []
-        if encontrados:
-            tam = min(repartir(r, len(g), self.lay["numeros"]["tamano"], self.W / self.H)[1] for r, g in zip(encontrados, self.boleta["grupos"]))
-            self.lay["numeros"]["tamano"] = tam
-        n = sum(self._al_recuadro(("caja", i), encontrados[i] if encontrados else None) for i in range(len(cajas)))
-        t = sum(self._al_recuadro(("campo", k)) for k in CAMPOS if self.lay["campos"].get(k))
+        n, t = self.centrar_todo()
         if n + t:
             self.decir(f"Listo: {n} cuadros de números y {t} textos centrados en sus recuadros. Con Ctrl + Z se deshace.", e.OK)
         else:
@@ -470,14 +400,6 @@ class Editor(tk.Frame):
         ElegirImagen(self.app, usar, self.fondo)
 
     # --- lado derecho: formato de lo elegido ---
-    def _objeto(self, sel):
-        """El diccionario donde se guarda la letra de un elemento."""
-        if sel[0] == "campo":
-            est = self.lay["estilos"]
-            est[sel[1]] = {**self.lay["textos"], **est.get(sel[1], {})}
-            return est[sel[1]]
-        return {"caja": self.lay["numeros"], "qr": self.lay["qr"]}.get(sel[0]) or self.lay["libres"][sel[1]]
-
     def _cambiar(self, clave, valor):
         self.recordar((self.sel, clave))
         if self.sel[0] == "libre" and clave != "texto":
