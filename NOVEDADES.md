@@ -4,6 +4,18 @@
 
 La 1.0 hacía el trabajo. La 2.0 se hizo de nuevo, de principio a fin: otra manera de trabajar, otro aspecto y otro motor para imprimir.
 
+## Últimos detalles: 2.0.1
+
+La 2.0.1 cierra la etapa de la 2.0. Estos detalles se hicieron al final y desde ahora llevan su propio número:
+
+- **Presentación animada** al abrir, con el botón Comenzar.
+- **Logo sin fondo blanco** en todo el programa, y también en el icono.
+- **La ventana abre como la dejaste:** chica, completa o a media pantalla.
+- **Acomodar solo** ya no confunde el hueco entre dos recuadros con un recuadro.
+- El programa se publicó en GitHub con sus novedades y capturas.
+
+Si descargaste la 2.0.0, ya los tienes: solo cambia el número de versión.
+
 ## En números
 
 | | 1.0 | 2.0 |

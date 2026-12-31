@@ -11,7 +11,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageDraw, ImageGrab, ImageTk
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 # --- colores: una rampa de grises y un acento ----------------------------------------------------------
 TEMAS = {

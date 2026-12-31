@@ -1,7 +1,7 @@
 <p align="center"><img src="capturas/portada.png" alt="Generador de boletas 2.0"></p>
 
 <h1 align="center">Generador de boletas</h1>
-<p align="center"><b>koy · software de libertad</b> · versión 2.0.0<br>
+<p align="center"><b>koy · software de libertad</b> · versión 2.0.1<br>
 <i>El software debería ser para todos, no solo para quienes pueden pagarlo</i></p>
 
 Programa gratuito para Windows que genera boletas de rifa con números, las acomoda sobre tu propio diseño y las deja listas para imprimir y cortar.
